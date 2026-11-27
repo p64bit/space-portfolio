@@ -1,0 +1,914 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>TG @site7770 · Космический B2B Web Production</title>
+  <meta name="description" content="Сайты под Яндекс Директ от 8 000 ₽, многостраничники, 3D и интерактивные виджеты под вашим брендом. Telegram @site7770." />
+  <meta name="theme-color" content="#05080d" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600;1,700&family=Days+One&family=JetBrains+Mono:wght@400;600;700&family=Jura:wght@400;500;600;700&family=Tektur:wght@500;600;700;800;900&display=swap" rel="stylesheet" />
+  <link rel="preload" as="image" href="frames/f_0001.webp?v=69" />
+  <link rel="stylesheet" href="styles.css?v=100b" />
+</head>
+<body data-theme="moss">
+  <div class="stage" id="stage">
+    <!-- Native Full-HD 1080p 60fps Optical-Flow Extended-Dwell Cinema Mode Video (Muted — 4-Layer Studio Audio runs via sound-engine.js) -->
+    <video id="cinemaVideo" class="cinema-video" src="media/journey_cinema_24fps.mp4?v=89" playsinline muted preload="auto"></video>
+
+    <!-- Sharpened HD Frame-Scrubbing + Living WebGL Cinemagraph Canvas -->
+    <canvas id="videoCanvas" class="scene-canvas"></canvas>
+
+    <!-- 60fps Continuous Living Waterfalls + Space Atmosphere + Cursor Particles -->
+    <canvas id="fxCanvas" class="ambient-canvas" aria-hidden="true"></canvas>
+
+    <!-- Dedicated 2-Layer Living Botanical + Pouring Water FX Canvas for Hero Earthy Typography -->
+    <canvas id="heroFxCanvas" class="hero-text-fx-canvas" aria-hidden="true"></canvas>
+
+    <!-- Soft Edge Vignette Only -->
+    <div id="stageScrim" class="stage-scrim" aria-hidden="true"></div>
+
+    <!-- ======================================================================
+         TOPBAR: 3d_anton 1:1 Day/Night Cloud Toggle + re__source Liquid Aurora Glass + Flight Status
+         ====================================================================== -->
+    <header class="topbar" id="topbar">
+      <div class="topbar-left">
+        <button type="button" data-jump="1.0" class="aurora-btn brand-pill" id="brandLogo" aria-label="Открыть 3D меню" title="Открыть 3D меню планет">
+          <span class="aurora-rim" aria-hidden="true"></span>
+          <svg class="tg-mini" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" y1="7" x2="20" y2="7" />
+            <line x1="4" y1="12" x2="20" y2="12" />
+            <line x1="4" y1="17" x2="15" y2="17" />
+          </svg>
+          <span class="brand-handle">Меню</span>
+        </button>
+      </div>
+
+      <nav class="chapter-nav" id="chapterNav" aria-label="Навигация по маршруту">
+        <span class="nav-slider-pill" id="navSliderPill" aria-hidden="true"></span>
+        <button class="nav-link is-active" data-jump="0.00" data-nav="island">Главная</button>
+        <button class="nav-link" data-jump="0.282" data-nav="asteroid">Кто я</button>
+        <button class="nav-link" data-jump="0.362" data-nav="mars">White-label</button>
+        <button class="nav-link" data-jump="0.440" data-nav="sun">Примеры работ</button>
+        <button class="nav-link" data-jump="0.538" data-nav="blackhole">Прайс и маржа</button>
+        <button class="nav-link" data-jump="1.0" data-nav="navigator">3D Горизонт</button>
+      </nav>
+
+      <div class="topbar-right">
+        <button class="aurora-btn hud-icon-btn" id="soundToggle" type="button" title="Звук космоса" aria-label="Включить или выключить звук">
+          <span class="aurora-rim" aria-hidden="true"></span>
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path d="M11 5L6 9H2v6h4l5 4V5z"></path>
+            <path class="sound-waves" d="M15.5 8.5a5 5 0 010 7M18.8 5.8a9 9 0 010 12.4"></path>
+            <path class="sound-mute" d="M22 9l-6 6M16 9l6 6"></path>
+          </svg>
+        </button>
+
+        <button class="aurora-btn hud-cinema-btn" id="autopilotBtn" type="button" title="Нативный 60fps Кинорежим">
+          <span class="aurora-rim" aria-hidden="true"></span>
+          <span class="play-icon">▶</span>
+          <span class="autopilot-label">Кино 60fps</span>
+        </button>
+
+        <!-- 1:1 re__source Liquid Aurora Glass Primary CTA -->
+        <a class="aurora-cta" id="topCta" href="https://t.me/site7770?text=%D0%9F%D1%80%D0%B8%D0%B2%D0%B5%D1%82!%20%D0%98%D0%BD%D1%82%D0%B5%D1%80%D0%B5%D1%81%D1%83%D0%B5%D1%82%20%D1%80%D0%B0%D0%B7%D1%80%D0%B0%D0%B1%D0%BE%D1%82%D0%BA%D0%B0%20%D1%81%D0%B0%D0%B9%D1%82%D0%B0%20%D0%B8%20B2B%20%D0%BF%D0%B0%D1%80%D1%82%D0%BD%D1%91%D1%80%D1%81%D1%82%D0%B2%D0%BE." target="_blank" rel="noopener" data-wl-hide>
+          <span class="aurora-shell" aria-hidden="true"><span class="aurora-plasma"></span></span>
+          <span class="aurora-rim" aria-hidden="true"></span>
+          <span class="aurora-text">Telegram</span>
+          <span class="cta-arrow">↗</span>
+        </a>
+
+        <!-- Minimalist Clean Glass Eye Toggle (Zero clutter background — pure Open/Closed Eye SVG) -->
+        <button class="aurora-btn hud-icon-btn hud-eye-btn" id="hudEyeToggle" type="button" title="Скрыть / показать верхний HUD" aria-label="Скрыть или показать интерфейс HUD" aria-pressed="false">
+          <span class="aurora-rim" aria-hidden="true"></span>
+          <svg class="icon eye-svg eye-open-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12z" />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
+          <svg class="icon eye-svg eye-closed-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 3l18 18" />
+            <path d="M10.6 5.2A10.7 10.7 0 0 1 12 5.1c6.2 0 10 6.9 10 6.9a17.6 17.6 0 0 1-3.3 4.3" />
+            <path d="M6.4 7.7A17.8 17.8 0 0 0 2 12s3.8 6.9 10 6.9c1.5 0 2.9-.3 4.1-.9" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Whisper-Slim Right Telemetry Rail -->
+    <aside class="telemetry-rail" aria-label="Прогресс полёта">
+      <div class="rail-code" id="railAlt">0.8 KM</div>
+      <div class="rail-track">
+        <div class="rail-fill" id="railFill"></div>
+        <button class="rail-dot" style="--pos: 0%" data-jump="0.00" title="Главная"></button>
+        <button class="rail-dot" style="--pos: 28.2%" data-jump="0.282" title="Кто я и для кого"></button>
+        <button class="rail-dot" style="--pos: 36.2%" data-jump="0.362" title="White-label и NDA"></button>
+        <button class="rail-dot" style="--pos: 44.0%" data-jump="0.440" title="Примеры работ"></button>
+        <button class="rail-dot" style="--pos: 53.8%" data-jump="0.538" title="Прайс и маржа"></button>
+        <button class="rail-dot" style="--pos: 74.5%" data-jump="0.745" title="Этапы запуска"></button>
+        <button class="rail-dot" style="--pos: 90.5%" data-jump="0.905" title="Запуск и рост"></button>
+        <button class="rail-dot" style="--pos: 100%" data-jump="1.00" title="3D Горизонт услуг"></button>
+      </div>
+      <div class="rail-code" id="railTime">00:00</div>
+    </aside>
+
+    <!-- ======================================================================
+         CINEMATIC SPATIAL OVERLAYS (Zero em-dashes, rounded heavy typography)
+         ====================================================================== -->
+    <div class="overlays" id="overlays">
+
+      <!-- CHAPTER 01: HERO (Floating Moss Island + Living Textured Moss Word + re__source Liquid Aurora CTAs) -->
+      <section class="scene-layer is-active" id="sceneHero" data-start="0.00" data-end="0.082">
+        <div class="spatial-hero">
+          <div class="spatial-kicker">
+            <span class="kicker-dot"></span>
+            <span data-wl-swap="ИНТЕРАКТИВНЫЙ ВЕБ ПРОДАКШН · 2-4 ДНЯ">TELEGRAM @SITE7770 · B2B WHITE-LABEL PRODUCTION</span>
+          </div>
+
+          <h1 class="spatial-display kinetic-stagger" id="heroLivingHeadline">
+            <span class="k-line">Сайты, которые</span>
+            <span class="k-line squeeze-phrase" id="heroLivingWord">дожимают трафик</span>
+            <span class="k-line">под вашим брендом</span>
+          </h1>
+
+          <p class="spatial-sub" data-wl-swap="Быстрые продающие сайты, 3D сцены и интерактивные модули на чистом коде. Загрузка 0.4 сек, без шаблонов и конструкторов.">
+            Лендинги от <strong>8&nbsp;000&nbsp;₽</strong>, многостраничники и живые 3D виджеты за 2-4 дня. Вы продаёте клиенту со своей наценкой, я делаю продакшн в тени.
+          </p>
+
+          <div class="spatial-actions">
+            <a class="aurora-cta aurora-cta-lg" href="https://t.me/site7770?text=%D0%9F%D1%80%D0%B8%D0%B2%D0%B5%D1%82!%20%D0%A5%D0%BE%D1%87%D1%83%20%D0%BE%D0%B1%D1%81%D1%83%D0%B4%D0%B8%D1%82%D1%8C%20%D0%BF%D0%B0%D1%80%D1%82%D0%BD%D1%91%D1%80%D1%81%D1%82%D0%B2%D0%BE%20%D0%BF%D0%BE%20%D1%81%D0%B0%D0%B9%D1%82%D0%B0%D0%BC." target="_blank" rel="noopener" data-wl-hide>
+              <span class="aurora-shell" aria-hidden="true"><span class="aurora-plasma"></span></span>
+              <span class="aurora-rim" aria-hidden="true"></span>
+              <svg class="tg-mini aurora-text" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M21.9 3.6c.3-.9-.6-1.7-1.5-1.3L2.2 9.4c-1 .4-.9 1.8.1 2.1l4.6 1.5 1.8 5.5c.3.9 1.4 1.1 2 .4l2.7-2.9 4.7 3.4c.8.6 1.9.1 2.1-.9L21.9 3.6zM9.2 13.6l8.6-6.2-6.8 7.8-.4 2.7-1.4-4.3z"/>
+              </svg>
+              <span class="aurora-text">Написать в @site7770</span>
+            </a>
+          </div>
+        </div>
+
+        <button class="world-pin" style="--px: 29%; --py: 73%;" type="button" aria-expanded="false">
+          <span class="pin-dot"></span>
+          <span class="pin-line"></span>
+          <span class="pin-label">0.4 СЕК · ЧИСТЫЙ КОД</span>
+          <span class="pin-detail">Без Tilda и тяжёлых конструкторов. Мобильный клик из Директа открывается мгновенно.</span>
+        </button>
+
+        <button class="world-pin" style="--px: 70%; --py: 61%;" type="button" aria-expanded="false">
+          <span class="pin-dot"></span>
+          <span class="pin-line"></span>
+          <span class="pin-label">×2.1 К ЗАЯВКАМ · ВИДЖЕТЫ</span>
+          <span class="pin-detail">Калькуляторы, 3D навигация, ползунки До/После и циферблаты вовлекают с первого экрана.</span>
+        </button>
+      </section>
+
+      <!-- CHAPTER 01B: EMERALD PLATEAU (Refined Awwwards Botanical Editorial Typography + Sleek Telemetry Strips) -->
+      <section class="scene-layer" id="scenePlateau" data-start="0.095" data-end="0.155">
+        <div class="spatial-float spatial-top-left plateau-editorial">
+          <div class="spatial-kicker">01 / ВЗЛЁТ НАД ШАБЛОНАМИ</div>
+          <h2 class="spatial-h2 editorial-botanical-h2" data-beam-reveal="moss">
+            Трафик настроен точно, но шаблон сливает <span class="botanical-accent">до 40% заявок</span>
+          </h2>
+          <p class="spatial-p">
+            Поднимаемся выше конструкторов: лёгкие сайты с кино-подачей и 3D интерактивами выглядят на 60&nbsp;000+&nbsp;₽ при опте от 8&nbsp;000&nbsp;₽.
+          </p>
+          <div class="editorial-metrics-row">
+            <div class="editorial-metric">
+              <span class="em-tick" aria-hidden="true"></span>
+              <strong>98<i>/100</i></strong>
+              <span>PageSpeed Mobile</span>
+            </div>
+            <div class="editorial-metric">
+              <span class="em-tick" aria-hidden="true"></span>
+              <strong>2-4<i> дня</i></strong>
+              <span>От брифа до релиза</span>
+            </div>
+            <div class="editorial-metric">
+              <span class="em-tick" aria-hidden="true"></span>
+              <strong>100<i>%</i></strong>
+              <span>White-label / NDA</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- CHAPTER 02: ASTEROID (#sceneAbout) - Exact Arrival at Cratered Asteroid + Laser-Stroke Split Reveal -->
+      <section class="scene-layer" id="sceneAbout" data-start="0.262" data-end="0.306">
+        <div class="spatial-float spatial-mid-left asteroid-col">
+          <div class="spatial-kicker">02 / КТО Я И ДЛЯ КОГО</div>
+
+          <div class="split-headline split-tight split-rock" data-beam-split="orbit">
+            <span class="split-laser split-laser-l" aria-hidden="true"></span>
+            <span class="split-half split-top" aria-hidden="true">ПРОДАКШН</span>
+            <span class="split-ribbon ribbon-ice"><span>БЕЗ ОКЛАДОВ И ПОСРЕДНИКОВ</span></span>
+            <span class="split-half split-bot" aria-hidden="true">ПРОДАКШН</span>
+            <span class="split-laser split-laser-r" aria-hidden="true"></span>
+          </div>
+
+          <p class="spatial-p kinetic-fade-up">
+            Я разработчик-практик. Беру на себя дизайн, чистый код и живые 3D виджеты, чтобы вы закрывали клиентов под ключ.
+          </p>
+
+          <!-- 1:1 video_0f0200906a76 (youmotion) Living 3D Glossy Squircle Cards -> Direct Telegram @site7770 -->
+          <div class="alive-group chroma-cards">
+            <a href="https://t.me/site7770?text=%D0%9F%D1%80%D0%B8%D0%B2%D0%B5%D1%82!%20%D0%98%D0%BD%D1%82%D0%B5%D1%80%D0%B5%D1%81%D0%BD%D1%8B%20%D1%81%D0%B0%D0%B9%D1%82%D1%8B%20%D0%BF%D0%BE%D0%B4%20%D0%94%D0%B8%D1%80%D0%B5%D0%BA%D1%82%20%D0%B8%20%D1%82%D0%B0%D1%80%D0%B3%D0%B5%D1%82." target="_blank" rel="noopener" class="alive-card chroma-tile tg-card-link" data-spark-theme="orbit" style="--tile-c1: #4ff4ff; --tile-c2: #8c52ff; --d: 0.08s">
+              <span class="chroma-rim" aria-hidden="true"></span>
+              <div class="alive-inner chroma-row">
+                <div class="chroma-squircle" aria-hidden="true">
+                  <svg viewBox="0 0 36 36" fill="none">
+                    <defs>
+                      <linearGradient id="icoDir" x1="4" y1="4" x2="32" y2="32" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stop-color="#80ffea" />
+                        <stop offset="52%" stop-color="#38bdf8" />
+                        <stop offset="100%" stop-color="#a855f7" />
+                      </linearGradient>
+                    </defs>
+                    <path d="M19.8 5.5L9.5 19.6h7.4l-1.5 10.9L26.5 16.4h-7.4l.7-10.9z" fill="url(#icoDir)" stroke="#e6fbff" stroke-width="1.2" stroke-linejoin="round" />
+                  </svg>
+                </div>
+                <div class="chroma-copy">
+                  <div class="chroma-head">
+                    <span class="chroma-idx">01 · ДИРЕКТ</span>
+                    <span class="chroma-badge">CTR ×2.1 <i class="tg-card-arr" aria-hidden="true">↗</i></span>
+                  </div>
+                  <strong>Директологам и таргетологам</strong>
+                  <p>Быстрые посадочные под связки рекламы: квизы, цели Метрики, высокая мобильная конверсия.</p>
+                </div>
+              </div>
+            </a>
+
+            <a href="https://t.me/site7770?text=%D0%9F%D1%80%D0%B8%D0%B2%D0%B5%D1%82!%20%D0%98%D0%BD%D1%82%D0%B5%D1%80%D0%B5%D1%81%D0%BD%D0%B0%20%D1%83%D0%BF%D0%B0%D0%BA%D0%BE%D0%B2%D0%BA%D0%B0%20%D0%BF%D0%BE%D0%B4%20%D0%AF%D0%BD%D0%B4%D0%B5%D0%BA%D1%81%20%D0%9A%D0%B0%D1%80%D1%82%D1%8B%20%D0%B8%20%D0%93%D0%B5%D0%BE." target="_blank" rel="noopener" class="alive-card chroma-tile tg-card-link" data-spark-theme="orbit" style="--tile-c1: #5effa8; --tile-c2: #38bdf8; --d: 0.18s">
+              <span class="chroma-rim" aria-hidden="true"></span>
+              <div class="alive-inner chroma-row">
+                <div class="chroma-squircle" aria-hidden="true">
+                  <svg viewBox="0 0 36 36" fill="none">
+                    <defs>
+                      <linearGradient id="icoGeo" x1="5" y1="4" x2="31" y2="32" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stop-color="#c9ff7a" />
+                        <stop offset="50%" stop-color="#34f59f" />
+                        <stop offset="100%" stop-color="#38bdf8" />
+                      </linearGradient>
+                    </defs>
+                    <path d="M18 5.5c-5.3 0-9.6 4.2-9.6 9.5 0 6.8 7.9 14.3 9.1 15.4.3.3.7.3 1 0 1.2-1.1 9.1-8.6 9.1-15.4 0-5.3-4.3-9.5-9.6-9.5z" fill="url(#icoGeo)" stroke="#ecfff5" stroke-width="1.2" />
+                    <circle cx="18" cy="14.8" r="3.4" fill="#060c14" />
+                  </svg>
+                </div>
+                <div class="chroma-copy">
+                  <div class="chroma-head">
+                    <span class="chroma-idx">02 · ГЕО</span>
+                    <span class="chroma-badge">КАРТЫ 5.0 ★ <i class="tg-card-arr" aria-hidden="true">↗</i></span>
+                  </div>
+                  <strong>Специалистам по Яндекс Картам</strong>
+                  <p>Упаковка локального бизнеса: прайс-калькуляторы, отзывы и запись в 1 тап.</p>
+                </div>
+              </div>
+            </a>
+
+            <a href="https://t.me/site7770?text=%D0%9F%D1%80%D0%B8%D0%B2%D0%B5%D1%82!%20%D0%98%D1%89%D0%B5%D0%BC%20%D1%82%D0%B5%D1%85%D1%81%D1%83%D0%B1%D0%BF%D0%BE%D0%B4%D1%80%D1%8F%D0%B4%20%D0%BD%D0%B0%20%D0%BF%D0%BE%D1%82%D0%BE%D0%BA%20%D0%B4%D0%BB%D1%8F%20%D0%B0%D0%B3%D0%B5%D0%BD%D1%82%D1%81%D1%82%D0%B2%D0%B0." target="_blank" rel="noopener" class="alive-card chroma-tile tg-card-link" data-spark-theme="orbit" style="--tile-c1: #ff62b8; --tile-c2: #ffb84d; --d: 0.28s">
+              <span class="chroma-rim" aria-hidden="true"></span>
+              <div class="alive-inner chroma-row">
+                <div class="chroma-squircle" aria-hidden="true">
+                  <svg viewBox="0 0 36 36" fill="none">
+                    <defs>
+                      <linearGradient id="icoFlow" x1="5" y1="5" x2="31" y2="31" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stop-color="#ffd57a" />
+                        <stop offset="50%" stop-color="#ff62b8" />
+                        <stop offset="100%" stop-color="#8c52ff" />
+                      </linearGradient>
+                    </defs>
+                    <path d="M18 6l11 6.4L18 18.8 7 12.4 18 6z" fill="url(#icoFlow)" stroke="#fff0fa" stroke-width="1.15" stroke-linejoin="round" />
+                    <path d="M7.5 18.4L18 24.5l10.5-6.1" stroke="url(#icoFlow)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+                    <path d="M7.5 23.8L18 29.9l10.5-6.1" stroke="#ffd27d" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" opacity="0.85" />
+                  </svg>
+                </div>
+                <div class="chroma-copy">
+                  <div class="chroma-head">
+                    <span class="chroma-idx">03 · ПОТОК</span>
+                    <span class="chroma-badge">NDA 24/7 <i class="tg-card-arr" aria-hidden="true">↗</i></span>
+                  </div>
+                  <strong>Агентствам</strong>
+                  <p>Надёжный техсубподряд на потоке без найма штатного фронтендера и срывов сроков.</p>
+                </div>
+              </div>
+            </a>
+          </div>
+          <div class="mob-carousel-dots" id="asteroidMobDots" aria-hidden="true">
+            <span class="is-active"></span><span></span><span></span>
+          </div>
+        </div>
+
+        <button class="world-pin" style="--px: 70%; --py: 43%;" type="button" aria-expanded="false">
+          <span class="pin-dot"></span>
+          <span class="pin-line"></span>
+          <span class="pin-label">THREE.JS · BLENDER · CLOUDFLARE</span>
+          <span class="pin-detail">Чистый код без абонплаты за конструктор. Деплой на ваш домен за минуты.</span>
+        </button>
+      </section>
+
+      <!-- CHAPTER 03: MARS (#sceneWhiteLabel) - Exact Arrival at Giant Mars + Laser-Stroke Split Reveal -->
+      <section class="scene-layer" id="sceneWhiteLabel" data-start="0.345" data-end="0.382">
+        <button class="world-pin" style="--px: 29%; --py: 49%;" type="button" aria-expanded="false">
+          <span class="pin-dot"></span>
+          <span class="pin-line"></span>
+          <span class="pin-label">NDA · ЧИСТЫЕ ССЫЛКИ ?WL=1</span>
+          <span class="pin-detail">Нейтральное превью без моего бренда можно сразу пересылать заказчику.</span>
+        </button>
+
+        <div class="spatial-float spatial-mid-right mars-col">
+          <div class="spatial-kicker kicker-mars">03 / WHITE-LABEL ПАРТНЁРСТВО</div>
+
+          <div class="split-headline split-tight split-mars" data-beam-split="mars">
+            <span class="split-laser split-laser-l" aria-hidden="true"></span>
+            <span class="split-half split-top" aria-hidden="true">WHITE-LABEL</span>
+            <span class="split-ribbon ribbon-mars"><span>КЛИЕНТ ВАШ · МАРЖА ВАША · КОД МОЙ</span></span>
+            <span class="split-half split-bot" aria-hidden="true">WHITE-LABEL</span>
+            <span class="split-laser split-laser-r" aria-hidden="true"></span>
+          </div>
+
+          <div class="alive-group mars-bento">
+            <div class="alive-card chroma-tile tile-mars mars-wl-widget" data-spark-theme="mars" style="--tile-c1: #ff9c54; --tile-c2: #ff4f6d; --d: 0.08s">
+              <span class="chroma-rim" aria-hidden="true"></span>
+              <div class="alive-inner mars-wl-row">
+                <div>
+                  <span class="chroma-idx">01 · ИНКОГНИТО</span>
+                  <strong>Ноль моих контактов на сайте</strong>
+                  <p>Ни в футере, ни в коде. Проверьте режим показа клиенту прямо сейчас:</p>
+                </div>
+
+                <!-- 1:1 3d_anton Day/Night Drifting Cloud Toggle Mirror -->
+                <button class="scenic-toggle scenic-toggle-mars" id="marsWlMirror" type="button" title="Включить White-Label режим прямо здесь" aria-label="Переключить White-Label режим" aria-pressed="false">
+                  <span class="scenic-track" aria-hidden="true">
+                    <span class="scenic-sky-day"></span>
+                    <span class="scenic-sky-night"></span>
+                    <svg class="scenic-svg scenic-day-svg" viewBox="0 0 84 34" fill="none" aria-hidden="true">
+                      <defs>
+                        <radialGradient id="marsDaySun" cx="50%" cy="50%" r="50%">
+                          <stop offset="0%" stop-color="#fffce0" />
+                          <stop offset="68%" stop-color="#ffde63" />
+                          <stop offset="100%" stop-color="#ffbb38" />
+                        </radialGradient>
+                      </defs>
+                      <circle cx="67" cy="11.5" r="8.2" fill="#ffe885" opacity="0.28" />
+                      <circle cx="67" cy="11.5" r="4.6" fill="url(#marsDaySun)" />
+                      <path d="M51 11.5c1.1-.8 2.1-.6 2.8.3.7-.9 1.7-1.1 2.7-.3" stroke="#e9f7ff" stroke-width="0.9" stroke-linecap="round" opacity="0.82" />
+                      <g class="scenic-cloud-back">
+                        <path d="M18 35c0-4.2 3.3-7.4 7.6-7.4 1.2-3.5 4.4-5.9 8.4-5.9 3.6 0 6.7 2.1 8 5.2 1.2-.8 2.7-1.2 4.3-1.2 3.4 0 6.3 2.1 7.4 5.1 1.3-1.6 3.3-2.6 5.6-2.6 3.7 0 6.7 2.8 7.1 6.4 1.3-.8 2.8-1.3 4.5-1.3 4.3 0 7.7 3.2 7.7 7.2H18v-5.5z" fill="#b4e0fb" opacity="0.88" />
+                      </g>
+                      <g class="scenic-cloud-front">
+                        <path d="M12 36c0-4 3.4-7.1 7.6-7.1 1.4-2.9 4.4-4.9 7.9-4.9 3.3 0 6.1 1.7 7.5 4.4 1.4-1.2 3.2-1.9 5.3-1.9 3.9 0 7.1 2.7 7.8 6.3 1.4-1.9 3.8-3.1 6.4-3.1 3.5 0 6.5 2.1 7.6 5.2 1.1-.6 2.4-.9 3.8-.9 4.2 0 7.6 3 7.8 6.8H12V36z" fill="#ffffff" />
+                      </g>
+                    </svg>
+                    <svg class="scenic-svg scenic-night-svg" viewBox="0 0 84 34" fill="none" aria-hidden="true">
+                      <circle cx="17.5" cy="11.5" r="7.5" fill="#ffe282" opacity="0.16" />
+                      <path d="M19.8 7.1a5.2 5.2 0 1 0 3.2 8.7 4.25 4.25 0 0 1-5.4-5.6c.4-1.3 1.2-2.4 2.2-3.1z" fill="#ffe985" />
+                      <g class="scenic-twinkle">
+                        <path d="M34 7.5l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6z" fill="#ffffff" />
+                        <circle cx="44" cy="13" r="1.05" fill="#dbe8ff" />
+                        <circle cx="29" cy="15.5" r="0.85" fill="#ffe9a6" />
+                        <circle cx="52" cy="8.5" r="0.95" fill="#b7d8ff" />
+                      </g>
+                      <g class="scenic-cloud-back">
+                        <path d="M-2 35c.5-4.3 4.2-7.5 8.7-7.5 1.8-2.8 5-4.6 8.6-4.6 3.7 0 6.9 1.9 8.6 4.9 1.3-.9 2.9-1.4 4.6-1.4 3.4 0 6.3 2 7.5 5 1.4-2 3.8-3.3 6.5-3.3 4 0 7.4 2.9 7.9 6.9H-2z" fill="#3a4c8a" opacity="0.9" />
+                      </g>
+                      <g class="scenic-cloud-front">
+                        <path d="M-4 36c.6-3.9 4-6.8 8.2-6.8 1.6-2.4 4.4-4 7.6-4 3.3 0 6.2 1.7 7.7 4.3 1.5-1.3 3.4-2.1 5.6-2.1 3.6 0 6.6 2.3 7.5 5.5 1.5-1.5 3.6-2.4 6-2.4 3.8 0 7 2.4 7.8 5.5H-4z" fill="#c9d8ff" />
+                        <path d="M2 36c.8-2.6 3.2-4.5 6.2-4.5 1.4-1.6 3.5-2.6 5.9-2.6 2.7 0 5 1.3 6.2 3.3 1.2-.9 2.8-1.4 4.5-1.4 2.8 0 5.1 1.6 6 3.9 1.2-.9 2.7-1.4 4.3-1.4 2.6 0 4.8 1.2 5.9 2.7H2z" fill="#eef4ff" opacity="0.92" />
+                      </g>
+                    </svg>
+                    <span class="scenic-glass-sheen"></span>
+                  </span>
+                  <span class="scenic-orb" aria-hidden="true"></span>
+                  <span class="scenic-lbl">WL</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="mars-bento-2col">
+              <a href="https://t.me/site7770?text=%D0%9F%D1%80%D0%B8%D0%B2%D0%B5%D1%82!%20%D0%A5%D0%BE%D1%87%D1%83%20%D0%BE%D0%B1%D1%81%D1%83%D0%B4%D0%B8%D1%82%D1%8C%20White-label%20%D1%81%D0%BE%D1%82%D1%80%D1%83%D0%B4%D0%BD%D0%B8%D1%87%D0%B5%D1%81%D1%82%D0%B2%D0%BE%20%D0%B8%20%D0%BE%D0%BF%D1%82%D0%BE%D0%B2%D1%8B%D0%B9%20%D0%BF%D1%80%D0%B0%D0%B9%D1%81." target="_blank" rel="noopener" class="alive-card chroma-tile tile-mars tg-card-link" data-spark-theme="mars" style="--tile-c1: #ffbe6b; --tile-c2: #ff6238; --d: 0.18s">
+                <span class="chroma-rim" aria-hidden="true"></span>
+                <div class="alive-inner">
+                  <div class="chroma-head">
+                    <span class="chroma-idx">02 · НАЦЕНКА</span>
+                    <span class="tg-card-arr" aria-hidden="true">↗</span>
+                  </div>
+                  <div class="mars-big-stat">×3 - ×5</div>
+                  <p>Продаёте за 25k - 80k ₽. Вся маржа сверху остаётся у вас.</p>
+                  <div class="mars-bar"><span class="mars-bar-fill"></span></div>
+                </div>
+              </a>
+
+              <a href="https://t.me/site7770?text=%D0%9F%D1%80%D0%B8%D0%B2%D0%B5%D1%82!%20%D0%9D%D1%83%D0%B6%D0%B5%D0%BD%20%D0%B1%D1%8B%D1%81%D1%82%D1%80%D1%8B%D0%B9%20%D0%BF%D0%B5%D1%80%D0%B2%D1%8B%D0%B9%20%D1%8D%D0%BA%D1%80%D0%B0%D0%BD%20%D1%83%D0%B6%D0%B5%20%D0%B2%20%D0%BF%D0%B5%D1%80%D0%B2%D1%8B%D0%B9%20%D0%B4%D0%B5%D0%BD%D1%8C." target="_blank" rel="noopener" class="alive-card chroma-tile tile-mars tg-card-link" data-spark-theme="mars" style="--tile-c1: #ff8454; --tile-c2: #ffcb6b; --d: 0.28s">
+                <span class="chroma-rim" aria-hidden="true"></span>
+                <div class="alive-inner">
+                  <div class="chroma-head">
+                    <span class="chroma-idx">03 · СКОРОСТЬ</span>
+                    <span class="tg-card-arr" aria-hidden="true">↗</span>
+                  </div>
+                  <div class="mars-big-stat">ДЕНЬ 1</div>
+                  <p>Живая ссылка уже в первый день. Правки напрямую в Telegram.</p>
+                  <div class="mars-pulse-row"><span class="live-dot-orange"></span><span>ОНЛАЙН ПРОДАКШН</span></div>
+                </div>
+              </a>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- CHAPTER 04: SUN (#sceneCases) - 1:1 splinetool_pindown.io_1795638501 2 Real 3D Titanium iPhone Pro Devices -->
+      <section class="scene-layer" id="sceneCases" data-start="0.420" data-end="0.460">
+        <div class="sun-portal-stage">
+          <div class="sun-spatial-head">
+            <div class="spatial-kicker kicker-solar">04 / ПРИМЕРЫ РАБОТ В ПРОДАКШНЕ</div>
+            <h2 class="spatial-h2 solar-plasma-title" data-beam-reveal="gold">Живые сайты на реальном трафике</h2>
+          </div>
+
+          <div class="mobile-case-tabs" id="mobileCaseTabs" role="tablist" aria-label="Выбор примера работы">
+            <button type="button" class="mcase-tab is-active" data-case-idx="0" role="tab" aria-selected="true">Доктор Лопатин</button>
+            <button type="button" class="mcase-tab" data-case-idx="1" role="tab" aria-selected="false">BrendAuto Studio</button>
+          </div>
+
+          <div class="alive-group titanium-phones-stage">
+            <button type="button" class="mcase-arrow mcase-prev" id="mcasePrev" aria-label="Предыдущий проект">‹</button>
+            <button type="button" class="mcase-arrow mcase-next" id="mcaseNext" aria-label="Следующий проект">›</button>
+            <!-- Real 3D Titanium iPhone #1: Клиника «Доктор Лопатин» -->
+            <a class="alive-card iphone3d-card iphone3d-left is-mobile-active" data-case-card="0" data-spark-theme="gold" href="https://dr-lopatin.pages.dev" target="_blank" rel="noopener">
+              <div class="iphone3d-chassis">
+                <span class="iphone3d-side-depth" aria-hidden="true"></span>
+                <span class="iphone3d-btn iphone3d-btn-action" aria-hidden="true"></span>
+                <span class="iphone3d-btn iphone3d-btn-volup" aria-hidden="true"></span>
+                <span class="iphone3d-btn iphone3d-btn-voldn" aria-hidden="true"></span>
+                <span class="iphone3d-btn iphone3d-btn-power" aria-hidden="true"></span>
+                <span class="iphone3d-rim-glow" aria-hidden="true"></span>
+
+                <div class="iphone3d-bezel">
+                  <div class="iphone3d-oled">
+                    <div class="iphone3d-statusbar" aria-hidden="true">
+                      <span class="ios-time">17:08</span>
+                      <span class="ios-island"><i class="ios-lens"></i></span>
+                      <span class="ios-icons">
+                        <svg viewBox="0 0 38 11" width="36" height="10" fill="currentColor"><rect x="0" y="6.5" width="2.2" height="4.5" rx="0.7"/><rect x="3.4" y="4.5" width="2.2" height="6.5" rx="0.7"/><rect x="6.8" y="2.5" width="2.2" height="8.5" rx="0.7"/><rect x="10.2" y="0.5" width="2.2" height="10.5" rx="0.7"/><rect x="16" y="1" width="18" height="9" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.2" opacity="0.85"/><rect x="17.8" y="2.7" width="13.5" height="5.6" rx="1.2"/><rect x="34.8" y="3.8" width="1.6" height="3.4" rx="0.6" opacity="0.7"/></svg>
+                      </span>
+                    </div>
+
+                    <div class="iphone3d-scroll-viewport">
+                      <div class="iphone3d-scroll-strip scroll-lopatin-mob">
+                        <img src="media/previews/dr_lopatin_mobile.webp?v=67" alt="Клиника Доктор Лопатин · мобильная версия" decoding="async" />
+                      </div>
+                    </div>
+
+                    <div class="iphone3d-glass-sheen" aria-hidden="true"></div>
+                    <div class="iphone3d-home-bar" aria-hidden="true"></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="iphone3d-caption">
+                <div class="iphone3d-cap-text">
+                  <span class="iphone3d-live-pill">LIVE · МЕДИЦИНА · 98 PAGESPEED</span>
+                  <strong>Клиника «Доктор Лопатин»</strong>
+                  <span class="iphone3d-cap-sub">3D герой · До / После · Онлайн-запись</span>
+                </div>
+                <span class="iphone3d-open-chip">Открыть ↗</span>
+              </div>
+            </a>
+
+            <!-- Wide Open Center Solar Halo Window (Blazing 60 FPS Sun Unobstructed!) -->
+            <div class="iphone3d-sun-window" aria-hidden="true"></div>
+
+            <!-- Real 3D Titanium iPhone #2: BrendAuto Studio -->
+            <a class="alive-card iphone3d-card iphone3d-right" data-case-card="1" data-spark-theme="gold" href="https://brendauto-studio-demo.pages.dev" target="_blank" rel="noopener">
+              <div class="iphone3d-chassis">
+                <span class="iphone3d-side-depth" aria-hidden="true"></span>
+                <span class="iphone3d-btn iphone3d-btn-action" aria-hidden="true"></span>
+                <span class="iphone3d-btn iphone3d-btn-volup" aria-hidden="true"></span>
+                <span class="iphone3d-btn iphone3d-btn-voldn" aria-hidden="true"></span>
+                <span class="iphone3d-btn iphone3d-btn-power" aria-hidden="true"></span>
+                <span class="iphone3d-rim-glow" aria-hidden="true"></span>
+
+                <div class="iphone3d-bezel">
+                  <div class="iphone3d-oled">
+                    <div class="iphone3d-statusbar" aria-hidden="true">
+                      <span class="ios-time">17:08</span>
+                      <span class="ios-island"><i class="ios-lens"></i></span>
+                      <span class="ios-icons">
+                        <svg viewBox="0 0 38 11" width="36" height="10" fill="currentColor"><rect x="0" y="6.5" width="2.2" height="4.5" rx="0.7"/><rect x="3.4" y="4.5" width="2.2" height="6.5" rx="0.7"/><rect x="6.8" y="2.5" width="2.2" height="8.5" rx="0.7"/><rect x="10.2" y="0.5" width="2.2" height="10.5" rx="0.7"/><rect x="16" y="1" width="18" height="9" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.2" opacity="0.85"/><rect x="17.8" y="2.7" width="13.5" height="5.6" rx="1.2"/><rect x="34.8" y="3.8" width="1.6" height="3.4" rx="0.6" opacity="0.7"/></svg>
+                      </span>
+                    </div>
+
+                    <div class="iphone3d-scroll-viewport">
+                      <div class="iphone3d-scroll-strip scroll-brendauto-mob">
+                        <img src="media/previews/brendauto_mobile.webp?v=67" alt="BrendAuto Studio · мобильная версия" decoding="async" />
+                      </div>
+                    </div>
+
+                    <div class="iphone3d-glass-sheen" aria-hidden="true"></div>
+                    <div class="iphone3d-home-bar" aria-hidden="true"></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="iphone3d-caption">
+                <div class="iphone3d-cap-text">
+                  <span class="iphone3d-live-pill">LIVE · АВТОДЕТЕЙЛИНГ · ПОД ДИРЕКТ</span>
+                  <strong>BrendAuto Studio</strong>
+                  <span class="iphone3d-cap-sub">Калькулятор услуг · До / После · TG-заявка</span>
+                </div>
+                <span class="iphone3d-open-chip">Открыть ↗</span>
+              </div>
+            </a>
+          </div>
+        </div>
+      </section>
+
+      <!-- CHAPTER 05: GARGANTUA (#sceneDrum) - rico_supply Dial + Explicit Tactile Markup Slider + Tick Ruler + Sparkline -->
+      <section class="scene-layer" id="sceneDrum" data-start="0.526" data-end="0.625">
+        <div class="gargantua-stage">
+          <!-- Left Flank: rico_supply Radial Clockwork Dial + 1:1 RESTORE/QUANTUM 3D Overlapping Sculpted Title -->
+          <div class="drum-column">
+            <div class="spatial-kicker kicker-hyper">05 / ПРАЙС ЛИСТ · ГРАВИТАЦИОННЫЙ ЦИФЕРБЛАТ</div>
+            <div class="quantum-title-wrap">
+              <h2 class="quantum-title" id="bhQuantumTitle" data-quantum-title="1" data-wl-swap="ФОРМАТЫ">ПРАЙС</h2>
+              <div class="quantum-sub" data-wl-swap="ФОРМАТЫ · СБОРКА ПОД КЛЮЧ"><span>ФОРМАТЫ</span> <span>·</span> <span>МАРЖА</span> <span>ПАРТНЁРА</span></div>
+            </div>
+
+            <div class="rico-dial" id="w06Drum" aria-label="Свайпаемый iOS циферблат тарифов">
+              <svg class="rico-ticks-svg" id="ricoTicksSvg" viewBox="0 0 110 280" fill="none" aria-hidden="true"></svg>
+              <div class="rico-laser-lock" aria-hidden="true"><span class="rico-reticle-dot"></span></div>
+              <span class="rico-mob-hint" aria-hidden="true">⇅ свайп барабана</span>
+              <div class="w06-track" id="w06Track"></div>
+            </div>
+          </div>
+
+          <div class="gargantua-void" aria-hidden="true"></div>
+
+          <!-- Right Flank: 3D Titanium Profit Monolith with Explicit Draggable Markup Slider -->
+          <div class="monolith-wrap" id="monolithWrap">
+            <div class="alive-card monolith-3d" id="marginColumn" data-spark-theme="gold">
+              <div class="monolith-rim" aria-hidden="true"></div>
+              <div class="hyper-scanline" aria-hidden="true"></div>
+
+              <div class="alive-inner">
+                <button type="button" class="mob-sheet-bar" id="monolithSheetToggle" aria-expanded="false" aria-label="Развернуть график и срок сборки">
+                  <span class="mob-sheet-grabber" aria-hidden="true"></span>
+                  <span class="mob-sheet-lbl" data-sheet-lbl>График и срок ⌃</span>
+                </button>
+                <div class="margin-meta-line">
+                  <span class="margin-tag" id="drumTag">1-2 ДНЯ · ОПТ ПАРТНЁРА</span>
+                  <span class="margin-roi" id="roiBadge" data-wl-hide>×3.5 ROI</span>
+                </div>
+                <h3 class="margin-title" id="drumTitle">Лендинг под Яндекс Директ</h3>
+
+                <!-- Partner Wholesale Interactive 3D Telemetry -->
+                <div class="margin-calc" data-wl-hide>
+                  <div class="odometer-block">
+                    <div class="odometer-top">
+                      <span class="margin-lbl">ЧИСТАЯ МАРЖА С 1 ПРОЕКТА</span>
+                      <span class="odometer-sell">Чек клиенту: <b id="sellVal">28&nbsp;000&nbsp;₽</b></span>
+                    </div>
+                    <div class="margin-profit-big" id="profitVal">+20&nbsp;000&nbsp;₽</div>
+                  </div>
+
+                  <!-- Explicit Tactile Apple-Style Markup Slider + Synchronized Magnifying Tick-Ruler -->
+                  <div class="markup-control-box">
+                    <div class="markup-header-row">
+                      <div class="markup-title-group">
+                        <span class="markup-label">Ваша наценка клиенту</span>
+                        <span class="markup-pct-badge" id="markupPctBadge">+250%</span>
+                      </div>
+                      <span class="markup-cost-note">Мой опт: <b id="costVal">8&nbsp;000&nbsp;₽</b></span>
+                    </div>
+
+                    <div class="markup-slider-wrap">
+                      <div class="markup-track-bg" aria-hidden="true">
+                        <div class="markup-fill" id="markupFill" style="width: 18.42%"></div>
+                      </div>
+                      <div class="markup-knob" id="markupKnob" style="left: 18.42%" aria-hidden="true">
+                        <span class="markup-knob-core"></span>
+                      </div>
+                      <input
+                        type="range"
+                        id="markupSlider"
+                        min="14000"
+                        max="90000"
+                        step="1000"
+                        value="28000"
+                        class="markup-range-input"
+                        aria-label="Ползунок наценки клиенту"
+                      />
+                    </div>
+
+                    <div class="tick-ruler" id="priceRuler" role="slider" tabindex="0" aria-label="Точная шкала цены продажи клиенту" aria-valuemin="14000" aria-valuemax="90000" aria-valuenow="28000"></div>
+                  </div>
+
+                  <!-- video_45b5bedb43c4 3D Bento Micro-Widgets: Live Green ROI Sparkline + 14-Day Launch Calendar -->
+                  <div class="monolith-bento">
+                    <div class="mbento-card mbento-spark">
+                      <div class="mbento-head">
+                        <span>4 ПРОЕКТА / МЕС</span>
+                        <b id="monthVal">+80&nbsp;000&nbsp;₽</b>
+                      </div>
+                      <svg class="sparkline-svg" viewBox="0 0 140 42" fill="none" aria-hidden="true">
+                        <defs>
+                          <linearGradient id="spkGrad" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stop-color="#4eff9b" stop-opacity="0.45"/>
+                            <stop offset="100%" stop-color="#4eff9b" stop-opacity="0"/>
+                          </linearGradient>
+                        </defs>
+                        <g stroke="rgba(255,255,255,0.06)" stroke-width="0.7">
+                          <line x1="0" y1="12" x2="140" y2="12" />
+                          <line x1="0" y1="24" x2="140" y2="24" />
+                          <line x1="0" y1="36" x2="140" y2="36" />
+                        </g>
+                        <path id="sparkArea" d="M 0 38 L 28 32 L 56 26 L 84 18 L 112 12 L 140 5 L 140 42 L 0 42 Z" fill="url(#spkGrad)"/>
+                        <path id="sparkLine" d="M 0 38 L 28 32 L 56 26 L 84 18 L 112 12 L 140 5" stroke="#5effa8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+                        <circle id="sparkDot" cx="140" cy="5" r="3.6" fill="#d8ffea" stroke="rgba(94,255,168,0.45)" stroke-width="3.5"/>
+                      </svg>
+                    </div>
+
+                    <div class="mbento-card">
+                      <div class="mbento-head">
+                        <span>СРОК СБОРКИ</span>
+                        <b id="calDaysLbl">2 дня</b>
+                      </div>
+                      <div class="mini-cal" id="miniCal" aria-hidden="true"></div>
+                    </div>
+                  </div>
+
+                  <a class="aurora-cta aurora-cta-gold btn-full monolith-tg-cta" id="calcTgLink" href="https://t.me/site7770" target="_blank" rel="noopener">
+                    <span class="aurora-shell" aria-hidden="true"><span class="aurora-plasma"></span></span>
+                    <span class="aurora-rim" aria-hidden="true"></span>
+                    <svg class="tg-mini" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <path d="M21.9 3.6c.3-.9-.6-1.7-1.5-1.3L2.2 9.4c-1 .4-.9 1.8.1 2.1l4.6 1.5 1.8 5.5c.3.9 1.4 1.1 2 .4l2.7-2.9 4.7 3.4c.8.6 1.9.1 2.1-.9L21.9 3.6zM9.2 13.6l8.6-6.2-6.8 7.8-.4 2.7-1.4-4.3z"/>
+                    </svg>
+                    <span class="aurora-text">Написать в Telegram · @site7770 ↗</span>
+                  </a>
+                </div>
+
+                <div class="wl-specs-air" data-wl-show hidden>
+                  <div><strong>0.4 сек</strong><span>Мобильная скорость</span></div>
+                  <div><strong>100%</strong><span>Исходный код ваш</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- CHAPTER 06: HYPERSPACE (#sceneWarp) - Non-Clickable Spatial Telemetry Process Map Revealed Progressively in Flight -->
+      <section class="scene-layer" id="sceneWarp" data-start="0.700" data-end="0.808">
+        <div class="warp-spatial">
+          <div class="warp-header">
+            <div class="warp-route-badge"><span>06 / КАРТА МАРШРУТА</span><i>01 ▸ 04 · СКОРОСТЬ СВЕТА</i></div>
+            <h2 class="warp-title-stylized" data-beam-reveal="hyper">
+              <span class="wt-num">04</span>
+              <span class="wt-sep" aria-hidden="true"></span>
+              <span class="wt-main">ШАГА ДО РЕЛИЗА</span>
+            </h2>
+          </div>
+
+          <!-- Horizontal Flight-Path Telemetry Conduit (Progresses Live as You Fly!) -->
+          <div class="warp-nodes" id="warpNodes" aria-label="Карта этапов релиза">
+            <span class="warp-conduit" aria-hidden="true"><i class="warp-conduit-fill" id="warpConduitFill"></i></span>
+            <div class="warp-node is-current" data-step="0">
+              <span class="warp-orb"><span class="warp-orb-core"></span></span>
+              <span class="warp-node-meta"><b>01</b><i>10 МИН</i></span>
+            </div>
+            <div class="warp-node" data-step="1">
+              <span class="warp-orb"><span class="warp-orb-core"></span></span>
+              <span class="warp-node-meta"><b>02</b><i>ДЕНЬ 1</i></span>
+            </div>
+            <div class="warp-node" data-step="2">
+              <span class="warp-orb"><span class="warp-orb-core"></span></span>
+              <span class="warp-node-meta"><b>03</b><i>2-4 ДНЯ</i></span>
+            </div>
+            <div class="warp-node" data-step="3">
+              <span class="warp-orb"><span class="warp-orb-core"></span></span>
+              <span class="warp-node-meta"><b>04</b><i>РЕЛИЗ</i></span>
+            </div>
+          </div>
+
+          <!-- Progressive Non-Clickable Spatial Flight-Telemetry Milestones (Appear One-by-One in Flight!) -->
+          <div class="warp-map-stage" id="warpCards">
+            <!-- Stage 01 -->
+            <div class="warp-map-card" data-step="0" data-state="current" style="--poster-c1: #4ff4ff; --poster-c2: #7c5cff;">
+              <span class="hud-brk hud-tl" aria-hidden="true"></span><span class="hud-brk hud-tr" aria-hidden="true"></span>
+              <span class="hud-brk hud-bl" aria-hidden="true"></span><span class="hud-brk hud-br" aria-hidden="true"></span>
+              <span class="warp-tether" aria-hidden="true"></span>
+              <div class="warp-map-top">
+                <span class="warp-map-code">ТОЧКА 01 · 10 МИН</span>
+                <span class="warp-map-status" data-status-txt>АКТИВНО</span>
+              </div>
+              <div class="poster-visual" aria-hidden="true">
+                <span class="poster-halo"></span>
+                <svg class="poster-svg" viewBox="0 0 88 88" fill="none">
+                  <defs>
+                    <linearGradient id="p01g" x1="16" y1="14" x2="72" y2="74" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" stop-color="#9cfaff" />
+                      <stop offset="55%" stop-color="#38bdf8" />
+                      <stop offset="100%" stop-color="#8b5cf6" />
+                    </linearGradient>
+                  </defs>
+                  <circle cx="44" cy="44" r="31" stroke="url(#p01g)" stroke-width="1.3" stroke-dasharray="4 5" opacity="0.7" />
+                  <path d="M62 24.5L23.5 39.8c-2 .8-1.9 3.6.2 4.2l9.5 3 3.7 11.4c.6 1.8 2.8 2.2 4 .8l5.6-6 9.8 7c1.6 1.2 3.9.2 4.3-1.8L65 27.6c.5-2-1.2-3.8-3-3.1z" fill="url(#p01g)" stroke="#e9fcff" stroke-width="1.4" stroke-linejoin="round" />
+                  <circle cx="66" cy="22" r="2.6" fill="#ffffff" />
+                </svg>
+              </div>
+              <div class="poster-footer">
+                <strong>Короткий бриф в TG</strong>
+                <p>Скидываете нишу, прайс клиента и пару референсов без длинных анкет.</p>
+              </div>
+            </div>
+
+            <!-- Stage 02 -->
+            <div class="warp-map-card" data-step="1" data-state="upcoming" style="--poster-c1: #5effa8; --poster-c2: #38bdf8;">
+              <span class="hud-brk hud-tl" aria-hidden="true"></span><span class="hud-brk hud-tr" aria-hidden="true"></span>
+              <span class="hud-brk hud-bl" aria-hidden="true"></span><span class="hud-brk hud-br" aria-hidden="true"></span>
+              <span class="warp-tether" aria-hidden="true"></span>
+              <div class="warp-map-top">
+                <span class="warp-map-code">ТОЧКА 02 · ДЕНЬ 1</span>
+                <span class="warp-map-status" data-status-txt>ДАЛЕЕ</span>
+              </div>
+              <div class="poster-visual" aria-hidden="true">
+                <span class="poster-halo"></span>
+                <svg class="poster-svg" viewBox="0 0 88 88" fill="none">
+                  <defs>
+                    <linearGradient id="p02g" x1="18" y1="16" x2="72" y2="72" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" stop-color="#caff8a" />
+                      <stop offset="50%" stop-color="#4effa0" />
+                      <stop offset="100%" stop-color="#38bdf8" />
+                    </linearGradient>
+                  </defs>
+                  <circle cx="44" cy="44" r="30" stroke="url(#p02g)" stroke-width="1.2" opacity="0.45" />
+                  <circle cx="44" cy="44" r="20" stroke="url(#p02g)" stroke-width="1.5" opacity="0.78" />
+                  <rect x="24" y="30" width="40" height="28" rx="7" fill="rgba(7,16,24,0.85)" stroke="url(#p02g)" stroke-width="1.8" />
+                  <circle cx="31" cy="36.5" r="1.6" fill="#5effa8" />
+                  <circle cx="36" cy="36.5" r="1.6" fill="#38bdf8" />
+                  <path d="M31 46h26M31 51h16" stroke="url(#p02g)" stroke-width="2.2" stroke-linecap="round" />
+                </svg>
+              </div>
+              <div class="poster-footer">
+                <strong>Первый экран сразу</strong>
+                <p>Показываю живую ссылку в первый день, чтобы сразу попасть в стиль.</p>
+              </div>
+            </div>
+
+            <!-- Stage 03 -->
+            <div class="warp-map-card" data-step="2" data-state="upcoming" style="--poster-c1: #ffd166; --poster-c2: #ff7b3d;">
+              <span class="hud-brk hud-tl" aria-hidden="true"></span><span class="hud-brk hud-tr" aria-hidden="true"></span>
+              <span class="hud-brk hud-bl" aria-hidden="true"></span><span class="hud-brk hud-br" aria-hidden="true"></span>
+              <span class="warp-tether" aria-hidden="true"></span>
+              <div class="warp-map-top">
+                <span class="warp-map-code">ТОЧКА 03 · 2-4 ДНЯ</span>
+                <span class="warp-map-status" data-status-txt>ДАЛЕЕ</span>
+              </div>
+              <div class="poster-visual" aria-hidden="true">
+                <span class="poster-halo"></span>
+                <svg class="poster-svg" viewBox="0 0 88 88" fill="none">
+                  <defs>
+                    <linearGradient id="p03g" x1="18" y1="14" x2="70" y2="74" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" stop-color="#fff0a8" />
+                      <stop offset="52%" stop-color="#ffbe55" />
+                      <stop offset="100%" stop-color="#ff6b35" />
+                    </linearGradient>
+                  </defs>
+                  <path d="M44 16l22 12.5v25L44 66 22 53.5v-25L44 16z" fill="rgba(28,16,6,0.72)" stroke="url(#p03g)" stroke-width="1.8" stroke-linejoin="round" />
+                  <path d="M44 16l22 12.5L44 41 22 28.5 44 16z" fill="url(#p03g)" opacity="0.88" />
+                  <path d="M44 41v25" stroke="#fff3c4" stroke-width="1.6" />
+                  <path d="M32 47.5l12 6.8 12-6.8" stroke="#ffd27d" stroke-width="1.5" stroke-linecap="round" opacity="0.8" />
+                </svg>
+              </div>
+              <div class="poster-footer">
+                <strong>Сборка + 3D виджеты</strong>
+                <p>Чистый код, мобильный адаптив, интерактивы, Метрика и бот заявок.</p>
+              </div>
+            </div>
+
+            <!-- Stage 04 -->
+            <div class="warp-map-card" data-step="3" data-state="upcoming" style="--poster-c1: #ff5ec4; --poster-c2: #9b5cff;">
+              <span class="hud-brk hud-tl" aria-hidden="true"></span><span class="hud-brk hud-tr" aria-hidden="true"></span>
+              <span class="hud-brk hud-bl" aria-hidden="true"></span><span class="hud-brk hud-br" aria-hidden="true"></span>
+              <span class="warp-tether" aria-hidden="true"></span>
+              <div class="warp-map-top">
+                <span class="warp-map-code">ТОЧКА 04 · РЕЛИЗ</span>
+                <span class="warp-map-status" data-status-txt>ДАЛЕЕ</span>
+              </div>
+              <div class="poster-visual" aria-hidden="true">
+                <span class="poster-halo"></span>
+                <svg class="poster-svg" viewBox="0 0 88 88" fill="none">
+                  <defs>
+                    <linearGradient id="p04g" x1="18" y1="16" x2="70" y2="74" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" stop-color="#ff9be0" />
+                      <stop offset="50%" stop-color="#ff4db8" />
+                      <stop offset="100%" stop-color="#8b5cf6" />
+                    </linearGradient>
+                  </defs>
+                  <circle cx="44" cy="44" r="31" stroke="url(#p04g)" stroke-width="1.2" opacity="0.45" />
+                  <path d="M44 19l19 7.8v15.4c0 12.2-8.2 21.6-19 25.8-10.8-4.2-19-13.6-19-25.8V26.8L44 19z" fill="rgba(22,10,28,0.82)" stroke="url(#p04g)" stroke-width="1.9" stroke-linejoin="round" />
+                  <path d="M36 44.5l5.4 5.5 11.2-11.8" stroke="#ffe3f7" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </div>
+              <div class="poster-footer">
+                <strong>Передача без бренда</strong>
+                <p>Публикация на ваш домен или архивом без единого упоминания меня.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- CHAPTER 07: GREEN SPROUT REBIRTH (Refined Awwwards Botanical Editorial Typography) -->
+      <section class="scene-layer" id="sceneSprout" data-start="0.878" data-end="0.938">
+        <div class="spatial-float spatial-top-left sprout-editorial">
+          <div class="spatial-kicker">07 / ЗАПУСК И РОСТ ЗАЯВОК</div>
+          <h2 class="spatial-h2 editorial-botanical-h2" data-beam-reveal="sprout">
+            <span class="botanical-accent">Новая жизнь</span> для рекламных кампаний клиентов
+          </h2>
+          <p class="spatial-p">
+            Сайт начинает окупаться с первых заявок и легко расширяется новыми разделами и виджетами по мере роста бизнеса.
+          </p>
+        </div>
+
+        <button class="world-pin" style="--px: 48%; --py: 63%;" type="button" aria-expanded="false">
+          <span class="pin-dot"></span>
+          <span class="pin-line"></span>
+          <span class="pin-label">ТОЧКА РОСТА · ROI</span>
+          <span class="pin-detail">Чистая архитектура: стартуем с лендинга за 8 000 ₽ и масштабируем в любой момент.</span>
+        </button>
+      </section>
+
+      <!-- Atmospheric Starlight Cloud-Break Match-Cut Bridge Veil (Sprout Clouds -> 3D Earth Orbit) -->
+      <div class="cloud-match-veil" id="cloudMatchVeil" aria-hidden="true"></div>
+
+      <!-- Brief Translucent Center Play/Pause Glass Feedback Indicator (Space / Click Cinema) -->
+      <div class="cinema-center-flash" id="cinemaCenterFlash" aria-hidden="true">
+        <span class="ccf-glyph" id="ccfGlyph">▶</span>
+      </div>
+
+      <!-- ======================================================================
+           FINALE: MINIMALIST 3D PLANET ORBIT (Single Stylized 3D Title Behind Planet, Direct Planet Click!)
+           ====================================================================== -->
+      <section class="horizon-finale" id="w11Finale" aria-label="Перволичный 3D Горизонт услуг">
+        <canvas id="horizonCanvas" class="horizon-canvas" aria-hidden="true"></canvas>
+
+        <div class="horizon-ui">
+          <!-- Ultra-Clean Minimal Copy (NO duplicate title, NO technical Tripo/NASA kicker!) -->
+          <div class="horizon-center-copy" id="horizonCopy">
+            <p class="horizon-desc" id="hzDesc">
+              Конверсионная посадочная под Яндекс Директ за 1-2 дня: квиз, цели Метрики, мгновенная скорость и передача без моего бренда.
+            </p>
+            <div class="horizon-planet-hint" id="hzPlanetHint">Наведите и кликните по планете, чтобы перейти в сцену</div>
+          </div>
+
+          <!-- Floating Raycast Hover Reticle Tooltip Following Cursor Over Any 3D Planet -->
+          <div class="hz-hover-cue" id="hzHoverCue" aria-hidden="true">
+            <span class="hz-cue-dot"></span>
+            <span class="hz-cue-label" id="hzHoverCueLabel">КЛИК · ВОЙТИ В СЦЕНУ ↗</span>
+          </div>
+
+          <!-- Left & Right Minimal Floating Labels Beside Real 3D Neighbor Planets (1:1 msedge_PIJcWYvLkT!) -->
+          <button class="horizon-edge edge-left" id="hzPrevBtn" type="button" aria-label="Предыдущий мир">
+            <span class="edge-arrow" aria-hidden="true">←</span>
+            <span class="edge-name" id="hzPrevName">Кто я</span>
+          </button>
+
+          <button class="horizon-edge edge-right" id="hzNextBtn" type="button" aria-label="Следующий мир">
+            <span class="edge-name" id="hzNextName">White-label</span>
+            <span class="edge-arrow" aria-hidden="true">→</span>
+          </button>
+
+          <!-- Minimal Circular Glass Down/Enter Orb Floating at the Planet Horizon Curve -->
+          <button class="hz-down-orb" id="hzDownOrb" type="button" title="Перелететь в выбранную сцену" aria-label="Войти в сцену">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 5v14M6.5 13.5L12 19l5.5-5.5" />
+            </svg>
+          </button>
+
+          <!-- Sleek Compact Bottom Navigator -->
+          <div class="horizon-bottom-bar">
+            <div class="horizon-world-tabs" id="hzWorldTabs" role="tablist" aria-label="Выбор 3D мира"></div>
+            <div class="horizon-ruler-row">
+              <div class="tick-ruler tick-ruler-horizon" id="horizonRuler" aria-label="Линейка переключения 3D миров"></div>
+              <button class="aurora-btn loop-btn" id="hzRestartBtn" type="button" data-jump="0.00">
+                <span class="aurora-rim" aria-hidden="true"></span>
+                <span>↻ В начало</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </div><!-- /.overlays -->
+
+    <!-- Subtle Translucent Floating Start Pill (Appears ONLY when standing still at ANY stage; hides on scroll/cinema!) -->
+    <button class="floating-start-pill" id="floatingStartPill" type="button" aria-label="Запустить кино-просмотр 60fps" title="Старт Кино 60fps с текущего места (Пробел)">
+      <span class="fsp-icon" aria-hidden="true">▶</span>
+      <span class="fsp-label">Старт</span>
+    </button>
+  </div><!-- /.stage -->
+
+  <!-- Scroll Runway Driving the Heavy-Inertia 923-Frame HD Journey -->
+  <main id="scrollSpace" class="scroll-runway" aria-hidden="true"></main>
+
+  <script type="module" src="app.js?v=100"></script>
+</body>
+</html>

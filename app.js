@@ -1,0 +1,2830 @@
+/* ==========================================================================
+   TG @site7770 · Space Portfolio v5.5 Core Orchestrator
+   - True 60fps Optical-Flow Hybrid Playback + 32fps (1,808 frames) HD WebP Scrubber
+   - Physical Behind-Planet Canvas Depth Typography (ПРОДАКШН / WHITE-LABEL)
+   - Far Top-Right Eye HUD Hide/Show Toggle + Mars White-Label Switch
+   - iPhone-Timer Swipeable Radial Dial + Explicit Markup Slider + Sparkline
+   - 1:1 Living FX & Static-Arrow Space-Probe Cursor (living-fx.js)
+   - 1:1 Apple-Grade 3D Orbital Arc Planet Roulette (cosmic-horizon.js)
+   - Zero em-dashes in UI text
+   ========================================================================== */
+
+import { createCosmicHorizon } from './cosmic-horizon.js?v=99';
+import { initLivingFX } from './living-fx.js?v=81';
+import { createLivingSceneRenderer } from './living-scene-shader.js?v=71';
+import { createSpaceSoundEngine } from './sound-engine.js?v=99';
+
+(() => {
+  'use strict';
+
+  const TOTAL_FRAMES = 1808;
+  const DURATION_SEC = 56.52;
+  const TG_HANDLE = 'site7770';
+  const FRAME_URL = (i) => `frames/f_${String(i).padStart(4, '0')}.webp?v=69`;
+
+  // ========================================================================
+  // 0. 3x READING-DWELL MONOTONIC TIME & SCROLL CURVE (Synced 1:1 with v7 Optical-Flow Cinema Video!)
+  //    - 1.0x crisp transit between planets; 3.0x..3.6x silky slow-motion & scroll runway on text scenes!
+  //    - Preserves all canonical progress p in [0, 1] coordinates across all 1,808 WebPs & scene triggers.
+  // ========================================================================
+  const DWELL_ZONES = [
+    [0.000, 0.068, 0.010, 1.2], // Hero: 2.2x
+    [0.084, 0.150, 0.012, 2.0], // Plateau: 3.0x
+    [0.256, 0.312, 0.012, 2.5], // Asteroid: 3.5x
+    [0.338, 0.388, 0.012, 2.5], // Mars: 3.5x
+    [0.414, 0.466, 0.012, 2.6], // Sun (2 iPhones): 3.6x
+    [0.520, 0.628, 0.014, 2.1], // Gargantua: 3.1x
+    [0.692, 0.814, 0.014, 1.9], // Warp 4 Steps: 2.9x
+    [0.872, 0.942, 0.012, 2.1]  // Sprout: 3.1x
+  ];
+  function dwellSmooth(e0, e1, x) {
+    const t = Math.max(0, Math.min(1, (x - e0) / Math.max(1e-6, e1 - e0)));
+    return t * t * (3 - 2 * t);
+  }
+  function dwellMultAtP(p) {
+    let m = 1.0;
+    for (let i = 0; i < DWELL_ZONES.length; i++) {
+      const [s, e, r, extra] = DWELL_ZONES[i];
+      const w = s === 0
+        ? (1 - dwellSmooth(e - r, e + r, p))
+        : dwellSmooth(s - r, s + r, p) * (1 - dwellSmooth(e - r, e + r, p));
+      m += extra * w;
+    }
+    return m;
+  }
+
+  // Synchronous analytical 512-entry LUT (exact match to build_v7_master.py; also refined by cinema-time-map.json)
+  const LUT_N = 512;
+  let cinemaDurationSec = DURATION_SEC;
+  let lutPAtFrac = new Float64Array(LUT_N);
+  let lutFracAtP = new Float64Array(LUT_N);
+
+  function buildAnalyticalDwellLUT() {
+    const N_INT = 2048;
+    const cum = new Float64Array(N_INT);
+    for (let i = 1; i < N_INT; i++) {
+      const pMid = (i - 0.5) / (N_INT - 1);
+      cum[i] = cum[i - 1] + dwellMultAtP(pMid);
+    }
+    const totalW = cum[N_INT - 1];
+    cinemaDurationSec = DURATION_SEC * (totalW / (N_INT - 1));
+    // Forward: canonical p -> extended frac
+    for (let k = 0; k < LUT_N; k++) {
+      const idxF = (k / (LUT_N - 1)) * (N_INT - 1);
+      const i0 = Math.min(N_INT - 2, Math.floor(idxF));
+      const a = idxF - i0;
+      lutFracAtP[k] = (cum[i0] * (1 - a) + cum[i0 + 1] * a) / totalW;
+    }
+    // Inverse: extended frac -> canonical p
+    let j = 0;
+    for (let k = 0; k < LUT_N; k++) {
+      const target = (k / (LUT_N - 1)) * totalW;
+      while (j < N_INT - 2 && cum[j + 1] < target) j++;
+      const span = Math.max(1e-9, cum[j + 1] - cum[j]);
+      const a = Math.max(0, Math.min(1, (target - cum[j]) / span));
+      lutPAtFrac[k] = (j + a) / (N_INT - 1);
+    }
+  }
+  buildAnalyticalDwellLUT();
+
+  fetch('cinema-time-map.json?v=69')
+    .then(r => (r.ok ? r.json() : null))
+    .then(data => {
+      if (!data || !Array.isArray(data.pAtOutFrac) || !Array.isArray(data.tAtPFrac)) return;
+      const n = data.pAtOutFrac.length;
+      if (n < 16 || data.durationSec <= 10) return;
+      cinemaDurationSec = data.durationSec;
+      lutPAtFrac = new Float64Array(data.pAtOutFrac);
+      const inv = new Float64Array(data.tAtPFrac.length);
+      for (let i = 0; i < data.tAtPFrac.length; i++) {
+        inv[i] = Math.max(0, Math.min(1, data.tAtPFrac[i] / data.durationSec));
+      }
+      lutFracAtP = inv;
+    })
+    .catch(() => {});
+
+  function sampleLUT(arr, x) {
+    const clamped = Math.max(0, Math.min(1, x));
+    const maxI = arr.length - 1;
+    const f = clamped * maxI;
+    const i0 = Math.min(maxI - 1, Math.floor(f));
+    const a = f - i0;
+    return arr[i0] * (1 - a) + arr[i0 + 1] * a;
+  }
+  function cinemaFracToP(frac) { return sampleLUT(lutPAtFrac, frac); }
+  function pToCinemaFrac(p) { return sampleLUT(lutFracAtP, p); }
+  function getActiveCinemaDur() {
+    return (cinemaVideo && Number.isFinite(cinemaVideo.duration) && cinemaVideo.duration > 5)
+      ? cinemaVideo.duration
+      : cinemaDurationSec;
+  }
+  function pToVideoTime(p) {
+    const dur = getActiveCinemaDur();
+    return Math.max(0, Math.min(dur - 0.12, pToCinemaFrac(p) * dur));
+  }
+  function videoTimeToP(t) {
+    const dur = getActiveCinemaDur();
+    return cinemaFracToP(Math.max(0, Math.min(1, t / Math.max(1, dur))));
+  }
+
+  // DOM Core
+  const scrollSpace = document.getElementById('scrollSpace');
+  const videoCanvas = document.getElementById('videoCanvas');
+  const ctx = videoCanvas.getContext('2d', { alpha: false });
+  const cinemaVideo = document.getElementById('cinemaVideo');
+  const spaceSound = createSpaceSoundEngine();
+  const fxCanvas = document.getElementById('fxCanvas');
+  const heroFxCanvas = document.getElementById('heroFxCanvas');
+  const heroLivingWord = document.getElementById('heroLivingWord');
+  const horizonCanvas = document.getElementById('horizonCanvas');
+  const horizonFinale = document.getElementById('w11Finale');
+
+  const railAlt = document.getElementById('railAlt');
+  const railTime = document.getElementById('railTime');
+  const railFill = document.getElementById('railFill');
+
+  // Shared Flight & Interaction State (Pure Apple/Lenis User-Owned Damped Scrub — ZERO unwanted auto-cruise!)
+  let vw = window.innerWidth;
+  let vh = window.innerHeight;
+  let dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+  let virtualScrollY = 0;
+  let currentScrollY = 0;
+  let targetProgress = 0;
+  let smoothProgress = 0;
+  let lastDrawnFrame = -1;
+  let cinemaMode = false;
+  let soundOn = false;
+  let isWhiteLabel = false;
+  let lastWheelTs = 0;
+
+  let mouseNormX = 0;
+  let mouseNormY = 0;
+  let smoothMX = 0;
+  let smoothMY = 0;
+  let heroWordHovered = false;
+  let heroHoverLevel = 0;
+
+  // ========================================================================
+  // 1. HUD EYE HIDE/SHOW TOGGLE (Far Top-Right) & WHITE-LABEL MODE (Mars + ?wl=1)
+  // ========================================================================
+  const hudEyeToggle = document.getElementById('hudEyeToggle');
+  const marsWlMirror = document.getElementById('marsWlMirror');
+  let horizonEngine = null;
+  let isHudHidden = false;
+
+  function applyHudHidden(state) {
+    isHudHidden = !!state;
+    document.body.classList.toggle('hud-hidden', isHudHidden);
+    if (hudEyeToggle) {
+      hudEyeToggle.classList.toggle('is-on', isHudHidden);
+      hudEyeToggle.setAttribute('aria-pressed', String(isHudHidden));
+      hudEyeToggle.title = isHudHidden
+        ? 'Показать верхнее меню и HUD'
+        : 'Скрыть верхний HUD (кнопки навигации и панели)';
+    }
+  }
+  if (hudEyeToggle) {
+    hudEyeToggle.addEventListener('click', () => {
+      applyHudHidden(!isHudHidden);
+      spaceSound.playSwitch(isHudHidden);
+    });
+  }
+
+  document.querySelectorAll('[data-wl-swap]').forEach(el => {
+    el.dataset.wlOrig = el.innerHTML;
+  });
+
+  let quantumAnimItems = [];
+  let quantumWasActive = false;
+  let quantumAnimElapsed = 0;
+  let quantumAnimSettled = false;
+
+  function buildQuantumLetters(el) {
+    if (!el) return;
+    const text = (el.textContent || '').trim();
+    if (!text) return;
+    const frag = document.createDocumentFragment();
+    const chars = Array.from(text);
+    const mid = (chars.length - 1) * 0.5;
+    const denom = Math.max(1, chars.length - 1);
+    const spans = [];
+    chars.forEach((ch, i) => {
+      const sp = document.createElement('span');
+      sp.className = 'qt-ch';
+      sp.dataset.ch = ch;
+      sp.style.setProperty('--qi', String(i));
+      sp.style.setProperty('--qz', String(i + 1));
+      sp.style.setProperty('--qoff', (i - mid).toFixed(2));
+      sp.style.setProperty('--qt', (i / denom).toFixed(3));
+      sp.textContent = ch;
+      frag.appendChild(sp);
+      spans.push({ el: sp, off: i - mid, dxCol: 0, measured: false });
+    });
+    el.textContent = '';
+    el.appendChild(frag);
+    quantumAnimItems = spans;
+    quantumAnimElapsed = 0;
+    quantumAnimSettled = false;
+    quantumWasActive = false;
+  }
+
+  function measureQuantumColumns() {
+    if (!quantumAnimItems.length || !sceneDrumEl) return false;
+    const lastIt = quantumAnimItems[quantumAnimItems.length - 1];
+    if ((lastIt.el.offsetLeft + lastIt.el.offsetWidth) < 20) return false;
+    for (let i = 0; i < quantumAnimItems.length; i++) {
+      const it = quantumAnimItems[i];
+      let ox = it.el.offsetWidth * 0.5;
+      let oy = it.el.offsetHeight * 0.5;
+      let cur = it.el;
+      while (cur && cur !== sceneDrumEl) {
+        ox += cur.offsetLeft;
+        oy += cur.offsetTop;
+        cur = cur.offsetParent;
+      }
+      it.homeX = ox;
+      it.homeY = oy;
+      it.measured = true;
+    }
+    return true;
+  }
+
+  // Interstellar Black-Hole Gravitational Slingshot Direct-Dock Animation for ПРАЙС:
+  // Letters emerge from BEHIND Gargantua's dark event horizon photon ring, curve boldly toward the viewer,
+  // and smoothly dock straight into their exact resting slots in ПРАЙС!
+  const sceneDrumEl = document.getElementById('sceneDrum');
+  function updateQuantumRestoreAnim(dt) {
+    if (!sceneDrumEl || !quantumAnimItems.length) return;
+    const isActive = sceneDrumEl.classList.contains('is-active');
+
+    if (!isActive) {
+      if (quantumWasActive) {
+        quantumWasActive = false;
+        quantumAnimSettled = false;
+        quantumAnimElapsed = 0;
+        for (let i = 0; i < quantumAnimItems.length; i++) {
+          quantumAnimItems[i].el.style.opacity = '0';
+        }
+      }
+      return;
+    }
+
+    if (!quantumWasActive) {
+      quantumWasActive = true;
+      quantumAnimElapsed = 0;
+      quantumAnimSettled = false;
+      measureQuantumColumns();
+    }
+
+    if (quantumAnimSettled) return;
+    if (!quantumAnimItems[0].measured && !measureQuantumColumns()) return;
+
+    quantumAnimElapsed += dt;
+    const STAGGER = 0.088;
+    const FLIGHT_DUR = 1.08;
+
+    const W = vw || window.innerWidth || 1440;
+    const H = vh || window.innerHeight || 900;
+    let allDone = true;
+
+    for (let i = 0; i < quantumAnimItems.length; i++) {
+      const it = quantumAnimItems[i];
+      const localT = quantumAnimElapsed - i * STAGGER;
+
+      if (localT <= 0) {
+        allDone = false;
+        it.el.style.opacity = '0';
+        continue;
+      }
+
+      if (localT >= FLIGHT_DUR) {
+        it.el.style.transform = 'translate3d(0px, 0px, 0px)';
+        it.el.style.opacity = '1';
+        continue;
+      }
+
+      allDone = false;
+      const off = it.off; // -2 .. +2
+      const u = localT / FLIGHT_DUR;
+      const s = u * u * (3 - 2 * u);
+      const e = Math.pow(s, 0.78);
+      const inv = 1 - e;
+
+      // Quadratic Bezier: P0 (tucked behind BH photon ring) -> P1 (high left gravity slingshot arc) -> P2 (home slot!)
+      const p0x = W * 0.495, p0y = H * 0.462 + off * 7;
+      const p1x = W * 0.285, p1y = H * 0.235 + off * 14;
+      const p2x = it.homeX,  p2y = it.homeY;
+
+      const px = inv * inv * p0x + 2 * inv * e * p1x + e * e * p2x;
+      const py = inv * inv * p0y + 2 * inv * e * p1y + e * e * p2y;
+
+      // Emerges tiny behind Black Hole -> swells slightly forward mid-flight -> locks cleanly at 1.00
+      const sc = 0.14 + 0.86 * e + Math.sin(u * Math.PI) * 0.28 * (1 - 0.35 * u);
+      const bank = Math.pow(inv, 1.32);
+      const ry = 66 * bank;
+      const rz = -16 * bank;
+      const rx = 12 * bank;
+
+      // Physically masked behind BH dark shadow until crossing the white-gold photon ring (u = 0.04..0.18)
+      const op = u < 0.04 ? 0 : u < 0.18 ? (u - 0.04) / 0.14 : 1;
+
+      const tx = px - it.homeX;
+      const ty = py - it.homeY;
+      it.el.style.transform =
+        `perspective(1100px) translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0px) ` +
+        `rotateX(${rx.toFixed(1)}deg) rotateY(${ry.toFixed(1)}deg) rotateZ(${rz.toFixed(1)}deg) scale(${sc.toFixed(3)})`;
+      it.el.style.opacity = op.toFixed(3);
+    }
+
+    if (allDone) {
+      quantumAnimSettled = true;
+    }
+  }
+
+  function applyWhiteLabel(state) {
+    isWhiteLabel = !!state;
+    document.body.classList.toggle('is-wl', isWhiteLabel);
+    document.body.dataset.wlMode = isWhiteLabel ? 'on' : 'off';
+    if (marsWlMirror) {
+      marsWlMirror.setAttribute('aria-pressed', String(isWhiteLabel));
+      marsWlMirror.classList.toggle('is-on', isWhiteLabel);
+    }
+    document.querySelectorAll('[data-wl-swap]').forEach(el => {
+      el.innerHTML = isWhiteLabel ? el.dataset.wlSwap : el.dataset.wlOrig;
+      if (el.hasAttribute('data-quantum-title')) buildQuantumLetters(el);
+    });
+    if (horizonEngine && horizonEngine.setWhiteLabel) {
+      horizonEngine.setWhiteLabel(isWhiteLabel);
+    }
+    renderRicoDial();
+    updateHorizonCopy(hzIndex, true);
+  }
+
+  if (marsWlMirror) {
+    marsWlMirror.addEventListener('click', () => {
+      applyWhiteLabel(!isWhiteLabel);
+      spaceSound.playSwitch(isWhiteLabel);
+    });
+  }
+  if (new URLSearchParams(location.search).get('wl') === '1') applyWhiteLabel(true);
+
+  // ========================================================================
+  // 2. CANVAS RESIZE + 32FPS OPTICAL-FLOW WEBP SUB-FRAME BLENDER (ZERO SEEK SNAPS!)
+  // ========================================================================
+  const frames = new Array(TOTAL_FRAMES);
+  let loadedCount = 0;
+  let maxFramesReady = TOTAL_FRAMES;
+  let lastRenderKey = '';
+  let programmaticScrollUntil = 0;
+
+  // Offscreen GPU buffer for Black Hole 5-Act Cinematic FX (Glitch / Impact Zoom / Tremor / Edge Break)
+  const glitchCanvas = document.createElement('canvas');
+  const glitchCtx = glitchCanvas.getContext('2d', { alpha: false });
+
+  // Black Hole 5-Act Director State (1 unique scene per drum service; works in Cinema 60fps, Auto-Cruise & Manual!)
+  let bhShotActive = false;
+  let bhShotP = 0.528;
+  let bhShotEnd = 0.554;
+  let bhTargetZoom = 1.0;
+  let bhCurZoom = 1.0;
+
+  let bhStage = 0;            // 0=Planet, 1=Astronaut, 2=ImpactZoom, 3=Tremor, 4=Overload+EdgeBreak
+  let bhFxType = 'none';      // 'none' | 'glitch' | 'impact_zoom' | 'impact_tremor' | 'impact_overload'
+  let bhFxElapsed = 1.0;
+  let bhFxDur = 0.50;
+  let bhGlitchFromP = 0.528;
+  let bhGlitchSeed = 1;
+
+  let bhTremorTarget = 0;     // 0 (calm), 1 (tremble), 2 (strong violent tremble)
+  let bhTremorCur = 0;
+  let bhEdgeBreakTarget = 0;  // 0 (clean), 1 (breaking perimeter screen edges!)
+  let bhEdgeBreakCur = 0;
+
+  let bhCueStage = -1;
+  let bhCanvasOverlayOnCinema = false;
+  let cinemaPendingSeek = -1;
+
+  function setNativeScroll(y) {
+    programmaticScrollUntil = performance.now() + 90;
+    window.scrollTo(0, y);
+  }
+
+  function smoothstep(edge0, edge1, x) {
+    const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+    return t * t * (3 - 2 * t);
+  }
+
+  function getCoverMetrics(srcW, srcH, cw, ch, zoom = 1) {
+    const ir = srcW / Math.max(1, srcH);
+    const cr = cw / Math.max(1, ch);
+    let dw, dh;
+    if (cr > ir) { dw = cw * zoom; dh = (cw / ir) * zoom; }
+    else { dh = ch * zoom; dw = (ch * ir) * zoom; }
+    const dx = (cw - dw) * 0.5;
+    const dy = (ch - dh) * 0.5;
+    return { dw, dh, dx, dy };
+  }
+
+  function findNearestLoaded(idx) {
+    if (frames[idx] && frames[idx].complete && frames[idx].naturalWidth) return frames[idx];
+    for (let d = 1; d < 140; d++) {
+      const a = idx - d, b = idx + d;
+      if (a >= 0 && frames[a] && frames[a].complete && frames[a].naturalWidth) return frames[a];
+      if (b < TOTAL_FRAMES && frames[b] && frames[b].complete && frames[b].naturalWidth) return frames[b];
+    }
+    return null;
+  }
+
+  function drawBlendedWebp(targetCtx, p, cw, ch, zoom = 1) {
+    const fPos = Math.max(0, Math.min(maxFramesReady - 1, p * (maxFramesReady - 1)));
+    const i0 = Math.floor(fPos);
+    const i1 = Math.min(maxFramesReady - 1, i0 + 1);
+    const frac = fPos - i0;
+    const img0 = findNearestLoaded(i0);
+    if (!img0) return false;
+
+    const m = getCoverMetrics(img0.naturalWidth, img0.naturalHeight, cw, ch, zoom);
+    targetCtx.globalAlpha = 1;
+    targetCtx.drawImage(img0, m.dx, m.dy, m.dw, m.dh);
+
+    if (frac > 0.008 && i1 !== i0) {
+      const img1 = findNearestLoaded(i1);
+      if (img1) {
+        const smoothA = frac * frac * (3 - 2 * frac);
+        targetCtx.globalAlpha = smoothA;
+        targetCtx.drawImage(img1, m.dx, m.dy, m.dw, m.dh);
+        targetCtx.globalAlpha = 1;
+      }
+    }
+    return true;
+  }
+
+  function drawLiveVideoToCtx(targetCtx, cw, ch, zoom = 1) {
+    if (cinemaVideo.readyState >= 2 && cinemaVideo.videoWidth > 0) {
+      const m = getCoverMetrics(cinemaVideo.videoWidth, cinemaVideo.videoHeight, cw, ch, zoom);
+      targetCtx.globalAlpha = 1;
+      targetCtx.drawImage(cinemaVideo, m.dx, m.dy, m.dw, m.dh);
+      return true;
+    }
+    return false;
+  }
+
+  // Unified 10-Mode GPU WebGL Dual-Phase Flow-Map Cinemagraph Engine (ALL journey objects stay alive at 60 FPS!)
+  const livingRenderer = createLivingSceneRenderer();
+
+  function drawLivingSceneFlow(targetCtx, p, cw, ch, zoom, nowSec) {
+    if (!livingRenderer || !livingRenderer.isActive(p)) return drawBlendedWebp(targetCtx, p, cw, ch, zoom);
+    const fPos = Math.max(0, Math.min(maxFramesReady - 1, p * (maxFramesReady - 1)));
+    const i0 = Math.floor(fPos);
+    const i1 = Math.min(maxFramesReady - 1, i0 + 1);
+    const frac = fPos - i0;
+    const img0 = findNearestLoaded(i0);
+    if (!img0) return false;
+    const img1 = (frac > 0.008 && i1 !== i0) ? findNearestLoaded(i1) : img0;
+    const smoothA = frac * frac * (3 - 2 * frac);
+    if (livingRenderer.render(img0, img1, smoothA, cw, ch, zoom, nowSec, p)) {
+      targetCtx.globalAlpha = 1;
+      targetCtx.drawImage(livingRenderer.canvas, 0, 0, cw, ch);
+      return true;
+    }
+    return drawBlendedWebp(targetCtx, p, cw, ch, zoom);
+  }
+
+  // Draws Perimeter Reality-Break Corruption ONLY around the 4 outer edges of the screen (Act 4!)
+  // Center Astronaut remains clear & dramatic while universe edges fracture & bug out!
+  function drawPerimeterRealityBreak(cw, ch, strength, nowSec) {
+    if (strength <= 0.02) return;
+    const tick = Math.floor(nowSec * 26) + bhGlitchSeed * 13;
+    const hash = (k) => {
+      const x = Math.sin(k * 127.1 + tick * 311.7) * 43758.5453;
+      return x - Math.floor(x);
+    };
+    // Periodic intense fracture spike every ~0.45s so edges feel truly unstable & breaking!
+    const spike = 0.72 + 0.28 * Math.max(0, Math.sin(nowSec * 14.5) * Math.sin(nowSec * 6.3));
+    const s = Math.min(1.15, strength * spike);
+
+    const edgeW = cw * 0.165;
+    const edgeH = ch * 0.155;
+
+    ctx.save();
+    // 1. Displaced jagged reality chunks along Left, Right, Top & Bottom borders
+    const sideChunks = 14;
+    for (let i = 0; i < sideChunks; i++) {
+      const isRight = i % 2 === 1;
+      const bw = Math.floor((0.03 + hash(i * 4 + 1) * 0.13) * cw);
+      const bh = Math.floor((0.025 + hash(i * 4 + 2) * 0.10) * ch);
+      const bx = isRight ? cw - bw : 0;
+      const by = Math.floor(hash(i * 4 + 3) * (ch - bh));
+      const shiftX = (hash(i * 4 + 4) - 0.5) * 54 * s;
+      const shiftY = (hash(i * 4 + 5) - 0.5) * 14 * s;
+      ctx.drawImage(glitchCanvas, bx, by, bw, bh, bx + shiftX, by + shiftY, bw, bh);
+
+      // Chromatic cyan / molten-orange tear fringe along fractured edge
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.fillStyle = i % 3 === 0
+        ? `rgba(56, 236, 255, ${(0.22 * s).toFixed(3)})`
+        : `rgba(255, 102, 54, ${(0.19 * s).toFixed(3)})`;
+      ctx.fillRect(bx + shiftX * 0.5, by, bw * 0.85, Math.max(2, bh * 0.22));
+      ctx.globalCompositeOperation = 'source-over';
+    }
+
+    // Top & bottom border fracture strips
+    for (let j = 0; j < 10; j++) {
+      const isBot = j % 2 === 1;
+      const bw = Math.floor((0.08 + hash(j * 5 + 70) * 0.22) * cw);
+      const bh = Math.floor((0.018 + hash(j * 5 + 71) * 0.085) * ch);
+      const bx = Math.floor(hash(j * 5 + 72) * (cw - bw));
+      const by = isBot ? ch - bh : 0;
+      const shiftX = (hash(j * 5 + 73) - 0.5) * 68 * s;
+      ctx.drawImage(glitchCanvas, bx, by, bw, bh, bx + shiftX, by, bw, bh);
+    }
+
+    // 2. Dark void reality cracks biting into outer corners & rims
+    for (let k = 0; k < 8; k++) {
+      const side = k % 4;
+      let vx, vy, vwR, vhR;
+      if (side === 0) { vx = 0; vy = hash(k + 120) * ch; vwR = (0.015 + hash(k + 130) * 0.065) * cw * s; vhR = 3 + hash(k + 140) * 18; }
+      else if (side === 1) { vwR = (0.015 + hash(k + 130) * 0.065) * cw * s; vx = cw - vwR; vy = hash(k + 120) * ch; vhR = 3 + hash(k + 140) * 18; }
+      else if (side === 2) { vx = hash(k + 120) * cw; vy = 0; vwR = (0.06 + hash(k + 130) * 0.16) * cw; vhR = (0.01 + hash(k + 140) * 0.04) * ch * s; }
+      else { vx = hash(k + 120) * cw; vhR = (0.01 + hash(k + 140) * 0.04) * ch * s; vy = ch - vhR; vwR = (0.06 + hash(k + 130) * 0.16) * cw; }
+      ctx.fillStyle = `rgba(2, 4, 10, ${(0.78 * s).toFixed(3)})`;
+      ctx.fillRect(vx, vy, vwR, vhR);
+    }
+
+    // 3. Electric perimeter RGB aberration vignette + crackling thin border scan-tears
+    ctx.globalCompositeOperation = 'lighter';
+    const leftGrad = ctx.createLinearGradient(0, 0, edgeW, 0);
+    leftGrad.addColorStop(0, `rgba(48, 224, 255, ${(0.26 * s).toFixed(3)})`);
+    leftGrad.addColorStop(1, 'rgba(48, 224, 255, 0)');
+    ctx.fillStyle = leftGrad;
+    ctx.fillRect(0, 0, edgeW, ch);
+
+    const rightGrad = ctx.createLinearGradient(cw, 0, cw - edgeW, 0);
+    rightGrad.addColorStop(0, `rgba(255, 92, 54, ${(0.26 * s).toFixed(3)})`);
+    rightGrad.addColorStop(1, 'rgba(255, 92, 54, 0)');
+    ctx.fillStyle = rightGrad;
+    ctx.fillRect(cw - edgeW, 0, edgeW, ch);
+
+    const topGrad = ctx.createLinearGradient(0, 0, 0, edgeH);
+    topGrad.addColorStop(0, `rgba(128, 232, 255, ${(0.18 * s).toFixed(3)})`);
+    topGrad.addColorStop(1, 'rgba(128, 232, 255, 0)');
+    ctx.fillStyle = topGrad;
+    ctx.fillRect(0, 0, cw, edgeH);
+
+    const botGrad = ctx.createLinearGradient(0, ch, 0, ch - edgeH);
+    botGrad.addColorStop(0, `rgba(255, 168, 72, ${(0.22 * s).toFixed(3)})`);
+    botGrad.addColorStop(1, 'rgba(255, 168, 72, 0)');
+    ctx.fillStyle = botGrad;
+    ctx.fillRect(0, ch - edgeH, cw, edgeH);
+
+    // Razor-thin bright glitch lines flickering strictly along outer borders
+    for (let t = 0; t < 6; t++) {
+      const isHorizEdge = t < 3;
+      const ly = isHorizEdge
+        ? (t % 2 === 0 ? hash(t + 200) * edgeH : ch - hash(t + 200) * edgeH)
+        : hash(t + 210) * ch;
+      const lx = isHorizEdge ? hash(t + 220) * cw * 0.5 : (t % 2 === 0 ? 0 : cw - edgeW);
+      const lw = isHorizEdge ? cw * (0.2 + hash(t + 230) * 0.4) : edgeW * (0.5 + hash(t + 230) * 0.5);
+      ctx.fillStyle = t % 2 === 0
+        ? `rgba(210, 250, 255, ${(0.62 * s).toFixed(3)})`
+        : `rgba(255, 198, 112, ${(0.55 * s).toFixed(3)})`;
+      ctx.fillRect(lx, ly, lw, 1.5);
+    }
+    ctx.restore();
+  }
+
+  function drawFrameForProgress(p, zoom = 1, nowSec = 0) {
+    const cw = videoCanvas.width;
+    const ch = videoCanvas.height;
+    if (cw < 2 || ch < 2) return;
+
+    const fxActive = bhFxElapsed < bhFxDur && bhFxType !== 'none';
+    const hasOngoingBhFx = bhTremorCur > 0.015 || bhEdgeBreakCur > 0.015;
+    const inLivingScene = !cinemaMode && Boolean(livingRenderer && livingRenderer.isActive(p));
+    const needDynamic = fxActive || hasOngoingBhFx || inLivingScene || cinemaMode;
+
+    const quantP = Math.round(p * 32000);
+    const quantZ = Math.round(zoom * 1000);
+    const rKey = needDynamic ? `dyn_${nowSec.toFixed(3)}` : `p_${quantP}_z_${quantZ}`;
+    if (rKey === lastRenderKey) return;
+
+    if (!needDynamic) {
+      if (drawBlendedWebp(ctx, p, cw, ch, zoom)) {
+        lastRenderKey = rKey;
+      }
+      return;
+    }
+
+    const u = fxActive ? Math.max(0, Math.min(1, bhFxElapsed / bhFxDur)) : 1;
+
+    // If user manually clicked/swiped a service during Кино 60fps, seek IMMEDIATELY at glitch onset (u >= 0.04) so buffer is ready before peak!
+    if (cinemaMode && cinemaPendingSeek >= 0 && (!fxActive || u >= 0.04 || bhFxType !== 'glitch')) {
+      const dur = getActiveCinemaDur();
+      cinemaVideo.currentTime = Math.max(0, Math.min(dur - 0.2, cinemaPendingSeek));
+      cinemaPendingSeek = -1;
+    }
+
+    // === MODE A: FULL UNIVERSE REALITY-GLITCH (Swaps scene cleanly RIGHT AT PEAK FLASH u = 0.38 — ZERO post-glitch delay!) ===
+    if (fxActive && bhFxType === 'glitch') {
+      let gInt = 0;
+      if (u < 0.38) {
+        gInt = Math.pow(u / 0.38, 0.55);
+      } else {
+        gInt = Math.pow(1 - (u - 0.38) / 0.62, 2.2);
+        if (u > 0.60 && u < 0.67) gInt = Math.max(gInt, 0.32);
+        if (u > 0.79 && u < 0.84) gInt = Math.max(gInt, 0.14);
+      }
+
+      // Target post-swap frame: guarantees Astronaut is ALREADY on screen at u >= 0.38 with zero lag!
+      const targetSwapP = (bhStage === 1 && p < 0.564) ? 0.5655 : p;
+      let sampleP = targetSwapP;
+      if (u < 0.38) {
+        const tickIdx = Math.floor(u * 20);
+        const rewindTable = [bhGlitchFromP, 0.542, 0.568, 0.602, 0.528, targetSwapP];
+        sampleP = rewindTable[(tickIdx + bhGlitchSeed) % rewindTable.length];
+      }
+
+      const punchZoom = zoom * (1 + Math.sin(u * Math.PI) * 0.068 * (0.45 + 0.55 * gInt));
+      if (glitchCanvas.width !== cw || glitchCanvas.height !== ch) {
+        glitchCanvas.width = cw;
+        glitchCanvas.height = ch;
+      }
+      const videoOnTarget = cinemaMode && cinemaPendingSeek < 0 && !cinemaVideo.seeking && (bhStage !== 1 || p >= 0.5636);
+      const drewBase = (u >= 0.38 && videoOnTarget)
+        ? (drawLiveVideoToCtx(glitchCtx, cw, ch, punchZoom) || drawBlendedWebp(glitchCtx, sampleP, cw, ch, punchZoom))
+        : drawBlendedWebp(glitchCtx, sampleP, cw, ch, punchZoom);
+      if (!drewBase) return;
+      lastRenderKey = rKey;
+
+      const shakeX = Math.sin(u * 82 + bhGlitchSeed) * 3.2 * gInt;
+      const shakeY = Math.cos(u * 68 + bhGlitchSeed * 2) * 1.8 * gInt;
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 1;
+      ctx.drawImage(glitchCanvas, shakeX, shakeY);
+
+      const tick = Math.floor(u * 36) + bhGlitchSeed * 17;
+      const hash = (k) => {
+        const x = Math.sin(k * 127.1 + tick * 311.7) * 43758.5453;
+        return x - Math.floor(x);
+      };
+
+      const sliceCount = Math.max(4, Math.round(13 * gInt));
+      for (let s = 0; s < sliceCount; s++) {
+        const sy = Math.floor(hash(s * 3 + 1) * ch);
+        const sh = Math.max(8, Math.floor((0.015 + hash(s * 3 + 2) * 0.085) * ch));
+        const maxShift = (0.025 + 0.075 * gInt) * cw;
+        const sxOff = (hash(s * 3 + 3) - 0.5) * 2 * maxShift;
+        ctx.drawImage(glitchCanvas, 0, sy, cw, sh, sxOff, sy, cw, sh);
+      }
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const chromaShift = (8 + 26 * gInt) * (cw / 1440);
+      for (let c = 0; c < 6; c++) {
+        const cy = Math.floor(hash(c * 5 + 40) * ch);
+        const chBand = Math.max(16, Math.floor((0.04 + hash(c * 5 + 41) * 0.12) * ch));
+        ctx.globalAlpha = 0.24 * gInt;
+        ctx.drawImage(glitchCanvas, 0, cy, cw, chBand, -chromaShift, cy, cw, chBand);
+        ctx.fillStyle = `rgba(56, 232, 255, ${(0.16 * gInt).toFixed(3)})`;
+        ctx.fillRect(0, cy, cw, chBand);
+        ctx.globalAlpha = 0.22 * gInt;
+        ctx.drawImage(glitchCanvas, 0, cy, cw, chBand, chromaShift, cy, cw, chBand);
+        ctx.fillStyle = `rgba(255, 114, 72, ${(0.13 * gInt).toFixed(3)})`;
+        ctx.fillRect(0, cy, cw, chBand);
+      }
+
+      const tearBars = Math.round(4 * gInt);
+      for (let b = 0; b < tearBars; b++) {
+        const by = Math.floor(hash(b * 7 + 90) * ch);
+        const bh = 1 + Math.floor(hash(b * 7 + 91) * 3.5);
+        const bx = Math.floor(hash(b * 7 + 92) * cw * 0.3);
+        const bw = Math.floor(cw * (0.45 + hash(b * 7 + 93) * 0.55));
+        ctx.fillStyle = b % 2 === 0
+          ? `rgba(220, 250, 255, ${(0.72 * gInt).toFixed(3)})`
+          : `rgba(255, 224, 146, ${(0.62 * gInt).toFixed(3)})`;
+        ctx.fillRect(bx, by, bw, bh);
+      }
+
+      const flashEnv = Math.max(0, 1 - Math.abs(u - 0.38) / 0.085);
+      if (flashEnv > 0.01) {
+        const flGrad = ctx.createRadialGradient(cw * 0.5, ch * 0.5, cw * 0.05, cw * 0.5, ch * 0.5, cw * 0.65);
+        flGrad.addColorStop(0, `rgba(220, 248, 255, ${(0.34 * flashEnv).toFixed(3)})`);
+        flGrad.addColorStop(0.55, `rgba(255, 214, 128, ${(0.16 * flashEnv).toFixed(3)})`);
+        flGrad.addColorStop(1, 'rgba(64, 180, 255, 0)');
+        ctx.fillStyle = flGrad;
+        ctx.fillRect(0, 0, cw, ch);
+      }
+      ctx.restore();
+      return;
+    }
+
+    // === MODE B: IMPACT ZOOM (Act 2) / IMPACT THUMP + GRAVITY TREMOR (Act 3) / OVERLOAD + EDGE BREAK (Act 4) ===
+    let extraZoom = 0;
+    let impactShakeX = 0;
+    let impactShakeY = 0;
+    let ringProgress = -1;
+    let ringAlpha = 0;
+    let focusVignette = 0;
+
+    if (fxActive) {
+      const decay = Math.exp(-u * 6.8);
+      if (bhFxType === 'impact_zoom') {
+        // Controlled cinematic bass-drop slam-zoom (smooth, comfortable to read cards!)
+        extraZoom = u < 0.22
+          ? Math.pow(u / 0.22, 0.42) * 0.085
+          : Math.pow(1 - (u - 0.22) / 0.78, 1.8) * 0.085;
+        impactShakeX = Math.sin(u * 42) * 3.0 * decay;
+        impactShakeY = Math.cos(u * 38) * 3.4 * decay;
+        ringProgress = u;
+        ringAlpha = (1 - u) * (1 - u) * 0.62;
+        focusVignette = Math.sin(u * Math.PI) * 0.38;
+      } else if (bhFxType === 'impact_tremor' || bhFxType === 'impact_overload') {
+        // Refined gravity impact thump (gentle background pulse — NEVER blurs card reading!)
+        const mult = bhFxType === 'impact_overload' ? 1.25 : 1.0;
+        extraZoom = Math.sin(u * Math.PI) * 0.018 * decay * mult;
+        impactShakeX = Math.sin(u * 48) * 3.8 * decay * mult;
+        impactShakeY = Math.cos(u * 44) * 4.2 * decay * mult;
+        ringProgress = u;
+        ringAlpha = (1 - u) * (1 - u) * 0.48 * mult;
+        focusVignette = Math.sin(u * Math.PI) * 0.28 * mult;
+      }
+    }
+
+    // Gentle atmospheric low-frequency gravitational tremor (subtle & readable — ~72% calmer!)
+    let tremorX = 0, tremorY = 0, tremorRoll = 0;
+    if (bhTremorCur > 0.015) {
+      const scaleK = cw / 1440;
+      const amp = (bhTremorCur <= 1.05 ? bhTremorCur * 1.35 : 1.35 + (bhTremorCur - 1.0) * 1.25) * scaleK;
+      tremorX = (Math.sin(nowSec * 22.0) * 0.55 + Math.sin(nowSec * 37.5) * 0.30 + Math.cos(nowSec * 53.0) * 0.15) * amp;
+      tremorY = (Math.cos(nowSec * 25.4) * 0.55 + Math.sin(nowSec * 41.2) * 0.30 + Math.sin(nowSec * 58.6) * 0.15) * amp;
+      if (bhTremorCur > 1.05) {
+        const over = bhTremorCur - 1.0;
+        tremorRoll = (Math.sin(nowSec * 16.5) * 0.65 + Math.cos(nowSec * 31.0) * 0.35) * 0.0020 * over;
+      }
+    }
+
+    // Minimal zoom headroom so transformed edges never expose black bars
+    const shakePad = (bhTremorCur > 0.02 || fxActive) ? 0.012 + bhTremorCur * 0.004 : 0;
+    const finalZoom = zoom + extraZoom + shakePad;
+
+    if (glitchCanvas.width !== cw || glitchCanvas.height !== ch) {
+      glitchCanvas.width = cw;
+      glitchCanvas.height = ch;
+    }
+    // Photorealistic 60 FPS GPU WebGL Dual-Phase Flow-Map Advection across ALL 10 living objects (zero static freeze!)
+    const drewBase = cinemaMode
+      ? (drawLiveVideoToCtx(glitchCtx, cw, ch, finalZoom) || drawBlendedWebp(glitchCtx, p, cw, ch, finalZoom))
+      : inLivingScene
+        ? drawLivingSceneFlow(glitchCtx, p, cw, ch, finalZoom, nowSec)
+        : drawBlendedWebp(glitchCtx, p, cw, ch, finalZoom);
+    if (!drewBase) return;
+    lastRenderKey = rKey;
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.translate(cw * 0.5 + impactShakeX + tremorX, ch * 0.5 + impactShakeY + tremorY);
+    if (Math.abs(tremorRoll) > 0.0001) ctx.rotate(tremorRoll);
+    ctx.drawImage(glitchCanvas, -cw * 0.5, -ch * 0.5);
+    ctx.restore();
+
+    // Expanding Golden Gravity Impact Shockwave Ring + Radial Focus Vignette (Act 2/3/4 punch!)
+    if (focusVignette > 0.01) {
+      ctx.save();
+      const vig = ctx.createRadialGradient(cw * 0.5, ch * 0.56, cw * 0.16, cw * 0.5, ch * 0.56, cw * 0.68);
+      vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
+      vig.addColorStop(1, `rgba(2, 4, 10, ${focusVignette.toFixed(3)})`);
+      ctx.fillStyle = vig;
+      ctx.fillRect(0, 0, cw, ch);
+      ctx.restore();
+    }
+    if (ringProgress >= 0 && ringAlpha > 0.01) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const rCx = cw * 0.50;
+      const rCy = ch * 0.58;
+      const rad = cw * (0.06 + Math.pow(ringProgress, 0.72) * 0.68);
+      const ringGrad = ctx.createRadialGradient(rCx, rCy, Math.max(1, rad - 36), rCx, rCy, rad + 18);
+      ringGrad.addColorStop(0, 'rgba(255, 210, 128, 0)');
+      ringGrad.addColorStop(0.55, `rgba(255, 224, 156, ${(ringAlpha * 0.55).toFixed(3)})`);
+      ringGrad.addColorStop(0.82, `rgba(126, 228, 255, ${(ringAlpha * 0.35).toFixed(3)})`);
+      ringGrad.addColorStop(1, 'rgba(126, 228, 255, 0)');
+      ctx.fillStyle = ringGrad;
+      ctx.beginPath();
+      ctx.arc(rCx, rCy, rad + 20, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Perimeter Reality-Break Edge Corruption (ONLY Act 4 — edges break while center Astronaut holds!)
+    if (bhEdgeBreakCur > 0.02) {
+      drawPerimeterRealityBreak(cw, ch, bhEdgeBreakCur, nowSec);
+    }
+  }
+
+  function buildLoadOrder() {
+    const order = [], seen = new Uint8Array(TOTAL_FRAMES);
+    const push = (i) => { if (i >= 0 && i < TOTAL_FRAMES && !seen[i]) { seen[i] = 1; order.push(i); } };
+    for (let i = 0; i < 48; i++) push(i);
+    for (let s = 64; s >= 1; s = s >> 1) for (let i = 0; i < TOTAL_FRAMES; i += s) push(i);
+    return order;
+  }
+
+  const loadQueue = buildLoadOrder();
+  let queuePos = 0;
+  let webpActiveWorkers = 0;
+  const CONCURRENCY = 4; // Capped at 4 (was 20!) so WebP prefetch NEVER starves Chrome's 6-socket HTTP pool or <video> decoder!
+
+  function loadNextFrame() {
+    if (cinemaMode || queuePos >= loadQueue.length) return;
+    const idx = loadQueue[queuePos++];
+    webpActiveWorkers++;
+    const img = new Image();
+    img.decoding = 'async';
+    const done = () => {
+      webpActiveWorkers = Math.max(0, webpActiveWorkers - 1);
+      if (!cinemaMode) loadNextFrame();
+    };
+    img.onload = () => {
+      frames[idx] = img;
+      loadedCount++;
+      if (idx === 0) {
+        lastRenderKey = '';
+        drawFrameForProgress(smoothProgress, 1.0, performance.now() * 0.001);
+      }
+      done();
+    };
+    img.onerror = () => {
+      if (idx < maxFramesReady) maxFramesReady = idx;
+      loadedCount++;
+      done();
+    };
+    img.src = FRAME_URL(idx + 1);
+  }
+  function resumeWebpPreloader() {
+    if (cinemaMode || queuePos >= loadQueue.length) return;
+    while (webpActiveWorkers < CONCURRENCY && queuePos < loadQueue.length) {
+      loadNextFrame();
+    }
+  }
+  resumeWebpPreloader();
+
+  // ========================================================================
+  // 2B. SMART BACKGROUND RAM PRELOADER FOR 60FPS CINEMA MP4 (ZERO BUFFER STALLS!)
+  //     Streams the full 60fps MP4 cleanly into an in-memory Blob URL so automatic
+  //     cinema playback runs 100% from RAM with 0ms network stalls & instant seeking!
+  // ========================================================================
+  const CINEMA_VIDEO_SRC = cinemaVideo ? (cinemaVideo.getAttribute('src') || 'media/journey_cinema_24fps.mp4?v=69') : '';
+  let cinemaBlobUrl = '';
+  let cinemaBlobAttached = false;
+  let cinemaRamPct = 0;
+  let cinemaRamStarted = false;
+
+  function attachCinemaBlobIfIdle() {
+    if (!cinemaBlobUrl || cinemaBlobAttached || !cinemaVideo) return;
+    if (cinemaMode && !cinemaVideo.paused && !cinemaVideo.ended) return; // Never blink mid-playback — attaches cleanly on pause/start!
+    cinemaBlobAttached = true;
+    cinemaVideo.src = cinemaBlobUrl;
+    cinemaVideo.load();
+    cinemaVideo.addEventListener('loadedmetadata', () => {
+      if (cinemaMode) return;
+      const syncT = Math.max(0, Math.min(getActiveCinemaDur() - 0.15, pToVideoTime(smoothProgress)));
+      if (syncT > 0.05) {
+        try { cinemaVideo.currentTime = syncT; } catch (_) {}
+      }
+    }, { once: true });
+    if (window.__cinemaPerf) window.__cinemaPerf.blobAttached = true;
+  }
+
+  function getVideoBufferedAhead() {
+    if (!cinemaVideo || !cinemaVideo.buffered || cinemaVideo.buffered.length === 0) return 0;
+    const ct = cinemaVideo.currentTime || 0;
+    for (let i = 0; i < cinemaVideo.buffered.length; i++) {
+      if (cinemaVideo.buffered.start(i) <= ct + 0.5 && cinemaVideo.buffered.end(i) >= ct) {
+        return Math.max(0, cinemaVideo.buffered.end(i) - ct);
+      }
+    }
+    return 0;
+  }
+
+  function startCinemaRamPrefetch() {
+    if (cinemaRamStarted || !CINEMA_VIDEO_SRC || !cinemaVideo || typeof fetch !== 'function') return;
+    // Skip 103MB full-RAM prefetch on narrow mobile viewports so iOS/Android stream cleanly via HTTP 206 Range!
+    if (window.innerWidth <= 768) return;
+    // Never start competing 103MB RAM download during the opening seconds of active Hero playback!
+    if (cinemaMode && !cinemaBlobAttached && (smoothProgress < 0.09 || getVideoBufferedAhead() < 16)) {
+      setTimeout(startCinemaRamPrefetch, 1200);
+      return;
+    }
+    cinemaRamStarted = true;
+    const btn = document.getElementById('autopilotBtn');
+    const setBufProgress = (ratio) => {
+      cinemaRamPct = Math.round(Math.max(0, Math.min(1, ratio)) * 100);
+      if (window.__cinemaPerf) window.__cinemaPerf.ramPct = cinemaRamPct;
+      if (btn) btn.style.setProperty('--buf', ratio.toFixed(3));
+    };
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    fetch(CINEMA_VIDEO_SRC, { cache: 'force-cache' })
+      .then(async (res) => {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const total = parseInt(res.headers.get('content-length') || '0', 10) || 103500190;
+        if (!res.body || typeof res.body.getReader !== 'function') {
+          const blob = await res.blob();
+          setBufProgress(1);
+          return blob;
+        }
+        const reader = res.body.getReader();
+        const chunks = [];
+        let received = 0;
+        let lastUiTs = 0;
+        let bytesSinceYield = 0;
+        while (true) {
+          // Yield generously if user is playing opening Hero over live HTTP so <video> keeps 100% exclusive bandwidth!
+          if (cinemaMode && !cinemaBlobAttached && (smoothProgress < 0.09 || getVideoBufferedAhead() < 16)) {
+            await sleep(220);
+            continue;
+          }
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+          received += value.byteLength;
+          bytesSinceYield += value.byteLength;
+          const now = performance.now();
+          if (now - lastUiTs > 160) {
+            lastUiTs = now;
+            setBufProgress(Math.min(0.99, received / total));
+          }
+          if (cinemaMode && bytesSinceYield >= 2097152) {
+            bytesSinceYield = 0;
+            await sleep(16);
+          }
+        }
+        setBufProgress(1);
+        return new Blob(chunks, { type: 'video/mp4' });
+      })
+      .then((blob) => {
+        cinemaBlobUrl = URL.createObjectURL(blob);
+        if (window.__cinemaPerf) window.__cinemaPerf.ramReady = true;
+        if (btn) btn.classList.add('is-ram-ready');
+        attachCinemaBlobIfIdle();
+      })
+      .catch(() => {
+        // Clean silent fallback to standard Range 206 streaming
+        if (btn) btn.style.setProperty('--buf-op', '0');
+      });
+  }
+
+  window.__cinemaPerf = { ramReady: false, ramPct: 0, blobAttached: false, horizonPrewarmed: false };
+  setTimeout(startCinemaRamPrefetch, 2400);
+
+  function resizeAll() {
+    vw = window.innerWidth;
+    vh = window.innerHeight;
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    videoCanvas.width = Math.round(vw * Math.min(dpr, 1.5));
+    videoCanvas.height = Math.round(vh * Math.min(dpr, 1.5));
+    glitchCanvas.width = videoCanvas.width;
+    glitchCanvas.height = videoCanvas.height;
+    if (fxCanvas) {
+      const fxDpr = Math.min(dpr, 1.25);
+      fxCanvas.width = Math.round(vw * fxDpr);
+      fxCanvas.height = Math.round(vh * fxDpr);
+    }
+    if (heroFxCanvas) { heroFxCanvas.width = 1; heroFxCanvas.height = 1; heroFxCanvas.style.display = 'none'; }
+    if (horizonEngine) horizonEngine.resize();
+    lastDrawnFrame = -1;
+    lastRenderKey = '';
+    quantumAnimItems.forEach(it => { it.measured = false; });
+    drawFrameForProgress(smoothProgress, 1.0, performance.now() * 0.001);
+    updateNavSlider();
+    if (typeof renderRicoDial === 'function') renderRicoDial();
+  }
+  window.addEventListener('resize', resizeAll);
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(() => quantumAnimItems.forEach(it => { it.measured = false; })).catch(() => {});
+  }
+
+  // ========================================================================
+  // 3. APPLE / LENIS-GRADE USER-OWNED DAMPED INERTIAL SCRUB ENGINE
+  //    - 100% faithful to user scroll: glides silky-smooth & stops cleanly where you stop!
+  //    - Zero unwanted auto-slow / auto-resume takeover (Cinema 60fps button handles hands-free playback)
+  // ========================================================================
+  function getMaxScroll() {
+    return Math.max(1, scrollSpace.offsetHeight - window.innerHeight);
+  }
+
+  // Smooth Lenis-Style Inertial Wheel Scrubbing
+  // (Drum spins ONLY via Left-Mouse-Button drag/swipe or direct click — never hijacks page wheel scroll!)
+  window.addEventListener('wheel', (e) => {
+    if (vw <= 768) return;
+    if (cinemaMode) setCinemaMode(false);
+
+    // Inside 3D Planet Finale: scrolling UP smoothly glides back down through clouds to Sprout!
+    if (horizonFinale.classList.contains('is-open')) {
+      if (e.deltaY < -14) {
+        e.preventDefault();
+        const maxS = getMaxScroll();
+        virtualScrollY = Math.max(0, maxS * pToCinemaFrac(0.915));
+        currentScrollY = maxS * pToCinemaFrac(0.962);
+        targetProgress = 0.915;
+        smoothProgress = 0.962;
+        setNativeScroll(currentScrollY);
+      }
+      return;
+    }
+
+    // Don't hijack wheel inside horizontal scrollable strips
+    if (e.target.closest('.horizon-world-tabs')) return;
+
+    e.preventDefault();
+    const maxS = getMaxScroll();
+    // Normalize wheel delta cleanly across trackpads & discrete mouse wheels (Lenis convention)
+    const unitMul = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? window.innerHeight : 1;
+    const normDelta = Math.max(-280, Math.min(280, e.deltaY * unitMul)) * 1.15;
+    virtualScrollY = Math.max(0, Math.min(maxS, virtualScrollY + normDelta));
+    lastWheelTs = performance.now();
+  }, { passive: false });
+
+  // Keyboard vertical scrub + Space Play/Pause Cinema 60fps support
+  window.addEventListener('keydown', (e) => {
+    if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    if (e.code === 'Space' && !horizonFinale.classList.contains('is-open')) {
+      e.preventDefault();
+      const nextState = !cinemaMode;
+      setCinemaMode(nextState);
+      flashCinemaCenter(nextState ? '▶' : '❚❚');
+      return;
+    }
+    if (horizonFinale.classList.contains('is-open')) return;
+    const maxS = getMaxScroll();
+    if (e.key === 'ArrowDown' || e.key === 'PageDown') {
+      e.preventDefault();
+      if (cinemaMode) setCinemaMode(false);
+      virtualScrollY = Math.min(maxS, virtualScrollY + (e.key === 'PageDown' ? 560 : 190));
+      lastWheelTs = performance.now();
+    } else if (e.key === 'ArrowUp' || e.key === 'PageUp') {
+      e.preventDefault();
+      if (cinemaMode) setCinemaMode(false);
+      virtualScrollY = Math.max(0, virtualScrollY - (e.key === 'PageUp' ? 560 : 190));
+      lastWheelTs = performance.now();
+    }
+  });
+
+  // Track exact user scrolling/motion timestamps so global translucent Start pill appears ONLY when standing still!
+  let lastMotionTs = performance.now() - 600;
+  let prevPillProgress = -1;
+  const markUserMotion = () => { lastMotionTs = performance.now(); };
+
+  // Sync native scrollbar / touch drag cleanly (ignoring async echoes from programmatic scrollTo!)
+  window.addEventListener('scroll', () => {
+    if (cinemaMode || performance.now() < programmaticScrollUntil) return;
+    markUserMotion();
+    const nativeY = window.scrollY;
+    if (Math.abs(nativeY - currentScrollY) > 18) {
+      virtualScrollY = nativeY;
+      currentScrollY = nativeY;
+      targetProgress = cinemaFracToP(Math.max(0, Math.min(1, nativeY / getMaxScroll())));
+    }
+  }, { passive: true });
+
+  window.addEventListener('touchmove', () => {
+    if (!horizonFinale.classList.contains('is-open')) markUserMotion();
+  }, { passive: true });
+
+  window.addEventListener('pointermove', (e) => {
+    mouseNormX = (e.clientX / Math.max(1, vw) - 0.5) * 2;
+    mouseNormY = (e.clientY / Math.max(1, vh) - 0.5) * 2;
+  }, { passive: true });
+
+  if (heroLivingWord) {
+    heroLivingWord.addEventListener('pointerenter', () => { heroWordHovered = true; });
+    heroLivingWord.addEventListener('pointerleave', () => { heroWordHovered = false; });
+    heroLivingWord.addEventListener('click', () => { heroWordHovered = !heroWordHovered; });
+  }
+
+  // ========================================================================
+  // 4. INITIALIZE 1:1 LIVING FX + CUSTOM SPACE-PROBE CURSOR (living-fx.js)
+  // ========================================================================
+  const livingFX = initLivingFX({
+    fxCanvas,
+    heroFxCanvas,
+    heroLivingWord,
+    getState: () => ({
+      smoothProgress,
+      isHorizonOpen: horizonFinale.classList.contains('is-open'),
+      theme: document.body.dataset.theme || 'moss',
+      heroHoverLevel
+    })
+  });
+
+  // ========================================================================
+  // 5. NATIVE 24FPS CINEMA MODE + SOUND
+  // ========================================================================
+  const autopilotBtn = document.getElementById('autopilotBtn');
+  const soundToggle = document.getElementById('soundToggle');
+  let soundManualOverride = false;
+
+  function setSound(on, silentBoot = false) {
+    soundOn = spaceSound.setEnabled(on, smoothProgress, horizonFinale.classList.contains('is-open'), silentBoot);
+    if (soundToggle) {
+      soundToggle.classList.toggle('is-on', soundOn);
+      soundToggle.title = soundOn ? 'Выключить саунд-дизайн космоса' : 'Включить саунд-дизайн космоса';
+    }
+    if (cinemaVideo) cinemaVideo.muted = true;
+  }
+  if (soundToggle) {
+    soundToggle.addEventListener('click', () => {
+      soundManualOverride = true;
+      setSound(!soundOn, false);
+    });
+  }
+
+  // Auto-enable 3D sound smoothly on ANY first user interaction (click/tap/key/scroll) unless user muted manually!
+  // Keeps 0B lazy audio before first gesture & retries if browser ignored a non-activating wheel event.
+  const onFirstUserSoundGesture = (e) => {
+    if (soundManualOverride) {
+      detachAutoSoundListeners();
+      return;
+    }
+    if (e && e.target && e.target.closest && e.target.closest('#soundToggle')) return;
+    setSound(true, true);
+    if (soundOn && spaceSound.isContextRunning()) {
+      detachAutoSoundListeners();
+    }
+  };
+  function detachAutoSoundListeners() {
+    window.removeEventListener('pointerdown', onFirstUserSoundGesture, true);
+    window.removeEventListener('touchstart', onFirstUserSoundGesture, true);
+    window.removeEventListener('keydown', onFirstUserSoundGesture, true);
+    window.removeEventListener('wheel', onFirstUserSoundGesture, true);
+  }
+  window.addEventListener('pointerdown', onFirstUserSoundGesture, { capture: true, passive: true });
+  window.addEventListener('touchstart', onFirstUserSoundGesture, { capture: true, passive: true });
+  window.addEventListener('keydown', onFirstUserSoundGesture, { capture: true, passive: true });
+  window.addEventListener('wheel', onFirstUserSoundGesture, { capture: true, passive: true });
+
+  let cinemaAwaitingSync = false;
+  let cinemaSyncToken = 0;
+  let cinemaPreSeekTimer = null;
+
+  // Silently pre-seek the hidden paused <video> to the current chapter in RAM while user rests on any scene
+  // so clicking "Кино 60fps" from Asteroid / Mars / Sun / Price starts in 0ms on the EXACT target frame!
+  function scheduleHiddenVideoPreSeek(p) {
+    if (cinemaMode || !cinemaVideo || cinemaVideo.readyState < 1) return;
+    clearTimeout(cinemaPreSeekTimer);
+    cinemaPreSeekTimer = setTimeout(() => {
+      if (cinemaMode || !cinemaVideo || cinemaVideo.readyState < 1 || cinemaVideo.seeking) return;
+      const targetT = Math.max(0, Math.min(getActiveCinemaDur() - 0.15, pToVideoTime(p)));
+      if (Math.abs(cinemaVideo.currentTime - targetT) > 0.22) {
+        try { cinemaVideo.currentTime = targetT; } catch (_) {}
+      }
+    }, 180);
+  }
+
+  function revealCinemaWhenFrameSynced(desiredTime, token) {
+    if (!cinemaMode || token !== cinemaSyncToken) return;
+    const finishReveal = () => {
+      if (!cinemaMode || token !== cinemaSyncToken) return;
+      cinemaAwaitingSync = false;
+      cinemaLastVidTime = cinemaVideo.currentTime;
+      cinemaStallSec = 0;
+      document.body.classList.add('is-cinema-ready');
+    };
+
+    const waitPresentedFrame = () => {
+      if (!cinemaMode || token !== cinemaSyncToken) return;
+      let settled = false;
+      const safetyTimer = setTimeout(() => {
+        if (!settled) { settled = true; finishReveal(); }
+      }, 420);
+      const done = () => {
+        if (!settled) { settled = true; clearTimeout(safetyTimer); finishReveal(); }
+      };
+
+      if (typeof cinemaVideo.requestVideoFrameCallback === 'function') {
+        // On Hero cold-start (desiredTime < 0.2s), wait 2 consecutive GPU-presented frames so hardware decoder spin-up is 100% hidden!
+        let framesNeeded = desiredTime < 0.2 ? 2 : 1;
+        const onFrame = (_now, meta) => {
+          if (!cinemaMode || token !== cinemaSyncToken || settled) return;
+          // Ensure the GPU-presented video frame is actually at desiredTime (never a stale frame from 00:00!)
+          if (meta && Number.isFinite(meta.mediaTime) && Math.abs(meta.mediaTime - desiredTime) > 1.0 && cinemaVideo.seeking) {
+            cinemaVideo.requestVideoFrameCallback(onFrame);
+            return;
+          }
+          framesNeeded--;
+          if (framesNeeded > 0) {
+            cinemaVideo.requestVideoFrameCallback(onFrame);
+            return;
+          }
+          done();
+        };
+        cinemaVideo.requestVideoFrameCallback(onFrame);
+      } else {
+        requestAnimationFrame(() => requestAnimationFrame(done));
+      }
+    };
+
+    const beginPlayAfterSeek = () => {
+      if (!cinemaMode || token !== cinemaSyncToken) return;
+      const pPlay = cinemaVideo.play();
+      if (pPlay && typeof pPlay.then === 'function') {
+        pPlay.then(waitPresentedFrame).catch(() => {
+          cinemaVideo.muted = true;
+          cinemaVideo.play().then(waitPresentedFrame).catch(finishReveal);
+        });
+      } else {
+        waitPresentedFrame();
+      }
+    };
+
+    const distToTarget = Math.abs(cinemaVideo.currentTime - desiredTime);
+
+    // Case 1: Hidden pre-seek ALREADY landed on desiredTime (setting currentTime = same value in Chromium is a no-op and NEVER fires 'seeked'!)
+    if (!cinemaVideo.seeking && distToTarget < 0.14) {
+      beginPlayAfterSeek();
+      return;
+    }
+
+    let seekHandled = false;
+    const onSeeked = () => {
+      if (seekHandled) return;
+      seekHandled = true;
+      cinemaVideo.removeEventListener('seeked', onSeeked);
+      beginPlayAfterSeek();
+    };
+    cinemaVideo.addEventListener('seeked', onSeeked);
+    setTimeout(onSeeked, 480); // Crisp safety fallback
+    // Case 2: If background pre-seek is NOT already heading to desiredTime, issue the seek now
+    if (!cinemaVideo.seeking || distToTarget >= 0.14) {
+      try { cinemaVideo.currentTime = desiredTime; } catch (_) { onSeeked(); }
+    }
+  }
+
+  function setCinemaMode(on) {
+    cinemaMode = on;
+    cinemaSyncToken++;
+    const myToken = cinemaSyncToken;
+    clearTimeout(cinemaPreSeekTimer);
+    cinemaLastVidTime = -1;
+    cinemaStallSec = 0;
+    document.body.classList.toggle('is-cinema', cinemaMode);
+    if (typeof renderRicoDial === 'function') renderRicoDial();
+    if (autopilotBtn) {
+      autopilotBtn.classList.toggle('is-on', cinemaMode);
+      const ic = autopilotBtn.querySelector('.play-icon');
+      if (ic) ic.textContent = cinemaMode ? '❚❚' : '▶';
+      const lbl = autopilotBtn.querySelector('.autopilot-label');
+      if (lbl) lbl.textContent = cinemaMode ? 'Пауза 60fps' : 'Кино 60fps';
+    }
+    if (cinemaMode) {
+      // Keep videoCanvas visibly holding the EXACT current frame until <video> finishes seeking & paints the matching frame!
+      cinemaAwaitingSync = true;
+      document.body.classList.remove('is-cinema-ready');
+
+      if (smoothProgress > 0.96) {
+        smoothProgress = 0; targetProgress = 0; virtualScrollY = 0; currentScrollY = 0; setNativeScroll(0);
+      }
+      const startP = smoothProgress;
+
+      // Attach preloaded 100%-in-RAM Blob URL ONLY if not already cleanly buffered at Hero start (avoids a 300ms .load() hitch on Play click!)
+      if (cinemaBlobUrl && !cinemaBlobAttached && (cinemaVideo.readyState < 3 || startP > 0.05)) {
+        cinemaBlobAttached = true;
+        cinemaVideo.src = cinemaBlobUrl;
+        cinemaVideo.load();
+        if (window.__cinemaPerf) window.__cinemaPerf.blobAttached = true;
+      }
+      cinemaVideo.playbackRate = 1.0;
+      cinemaVideo.muted = true;
+
+      const kickSeekAndReveal = () => {
+        if (!cinemaMode || myToken !== cinemaSyncToken) return;
+        const desiredTime = Math.max(0, Math.min(getActiveCinemaDur() - 0.15, pToVideoTime(startP)));
+        revealCinemaWhenFrameSynced(desiredTime, myToken);
+      };
+
+      if (cinemaVideo.readyState >= 1) {
+        kickSeekAndReveal();
+      } else {
+        cinemaVideo.addEventListener('loadedmetadata', kickSeekAndReveal, { once: true });
+        cinemaVideo.load();
+      }
+    } else {
+      const wasAwaitingSync = cinemaAwaitingSync;
+      cinemaAwaitingSync = false;
+      document.body.classList.remove('is-cinema-ready');
+      cinemaVideo.pause();
+      cinemaVideo.style.transform = 'translate3d(0, 0, 0) scale(1.035)';
+      bhCanvasOverlayOnCinema = false;
+      cinemaPendingSeek = -1;
+      videoCanvas.classList.remove('is-glitching');
+      // Never overwrite smoothProgress with stale video time if user paused before seek completed!
+      const p = wasAwaitingSync ? smoothProgress : videoTimeToP(cinemaVideo.currentTime);
+      targetProgress = p; smoothProgress = p;
+      virtualScrollY = pToCinemaFrac(p) * getMaxScroll(); currentScrollY = virtualScrollY;
+      setNativeScroll(virtualScrollY);
+      attachCinemaBlobIfIdle();
+      resumeWebpPreloader();
+    }
+  }
+  const floatingStartPill = document.getElementById('floatingStartPill');
+  const cinemaCenterFlash = document.getElementById('cinemaCenterFlash');
+  const ccfGlyph = document.getElementById('ccfGlyph');
+  let centerFlashTimer = null;
+
+  function flashCinemaCenter(glyph) {
+    if (!cinemaCenterFlash) return;
+    if (ccfGlyph) ccfGlyph.textContent = glyph;
+    cinemaCenterFlash.classList.remove('is-flashing');
+    void cinemaCenterFlash.offsetWidth;
+    cinemaCenterFlash.classList.add('is-flashing');
+    clearTimeout(centerFlashTimer);
+    centerFlashTimer = setTimeout(() => cinemaCenterFlash.classList.remove('is-flashing'), 580);
+  }
+
+  if (autopilotBtn) autopilotBtn.addEventListener('click', () => {
+    const next = !cinemaMode;
+    setCinemaMode(next);
+    flashCinemaCenter(next ? '▶' : '❚❚');
+    spaceSound.playClick(next ? 1.04 : 0.94);
+  });
+  if (floatingStartPill) floatingStartPill.addEventListener('click', () => {
+    if (!soundManualOverride && !soundOn) setSound(true, true);
+    setCinemaMode(true);
+    floatingStartPill.classList.remove('is-visible');
+    flashCinemaCenter('▶');
+    spaceSound.playClick(1.06);
+  });
+
+  // Mobile Chapter 04 Sun: Segmented switcher & swipe between the 2 live 3D iPhone showcases
+  const mobileCaseTabs = Array.from(document.querySelectorAll('#mobileCaseTabs .mcase-tab'));
+  const mobileCaseCards = Array.from(document.querySelectorAll('#sceneCases [data-case-card]'));
+  let mobileCaseIdx = 0;
+  function setMobileCase(idx) {
+    mobileCaseIdx = ((idx % 2) + 2) % 2;
+    mobileCaseTabs.forEach((b, i) => {
+      const act = i === mobileCaseIdx;
+      b.classList.toggle('is-active', act);
+      b.setAttribute('aria-selected', String(act));
+    });
+    mobileCaseCards.forEach((c, i) => {
+      c.classList.toggle('is-mobile-active', i === mobileCaseIdx);
+    });
+  }
+  mobileCaseTabs.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = parseInt(btn.dataset.caseIdx || '0', 10);
+      if (idx !== mobileCaseIdx) {
+        setMobileCase(idx);
+        spaceSound.playClick(idx === 0 ? 0.96 : 1.06);
+      }
+    });
+  });
+  const mcasePrev = document.getElementById('mcasePrev');
+  const mcaseNext = document.getElementById('mcaseNext');
+  if (mcasePrev) mcasePrev.addEventListener('click', () => { setMobileCase(mobileCaseIdx - 1); spaceSound.playClick(0.95); });
+  if (mcaseNext) mcaseNext.addEventListener('click', () => { setMobileCase(mobileCaseIdx + 1); spaceSound.playClick(1.06); });
+
+  // Mobile Chapter 02 Asteroid: sync 3-dot progress indicator with horizontal snap carousel
+  const asteroidCardsStrip = document.querySelector('#sceneAbout .chroma-cards');
+  const asteroidMobDots = Array.from(document.querySelectorAll('#asteroidMobDots span'));
+  if (asteroidCardsStrip && asteroidMobDots.length) {
+    asteroidCardsStrip.addEventListener('scroll', () => {
+      const w = Math.max(1, asteroidCardsStrip.scrollWidth - asteroidCardsStrip.clientWidth);
+      const idx = Math.round((asteroidCardsStrip.scrollLeft / w) * (asteroidMobDots.length - 1));
+      asteroidMobDots.forEach((d, i) => d.classList.toggle('is-active', i === idx));
+    }, { passive: true });
+  }
+
+  // Mobile Chapter 05 Gargantua: Expandable Apple Bottom Sheet (Peek -> Full Calculator with Tick-Ruler, Sparkline & Calendar)
+  const monolithSheetToggle = document.getElementById('monolithSheetToggle');
+  const monolithCardEl = document.getElementById('marginColumn');
+  const monolithSheetLbl = monolithSheetToggle ? monolithSheetToggle.querySelector('[data-sheet-lbl]') : null;
+  let monolithSheetExpanded = false;
+  function setMonolithSheetExpanded(exp, playSfx = true) {
+    monolithSheetExpanded = Boolean(exp);
+    if (monolithCardEl) monolithCardEl.classList.toggle('is-sheet-expanded', monolithSheetExpanded);
+    if (monolithSheetToggle) monolithSheetToggle.setAttribute('aria-expanded', String(monolithSheetExpanded));
+    if (monolithSheetLbl) monolithSheetLbl.textContent = monolithSheetExpanded ? 'Свернуть ⌄' : 'График и срок ⌃';
+    if (playSfx) spaceSound.playSwitch(monolithSheetExpanded);
+  }
+  if (monolithSheetToggle) {
+    monolithSheetToggle.addEventListener('click', () => setMonolithSheetExpanded(!monolithSheetExpanded, true));
+    let shTouchY = 0;
+    monolithSheetToggle.addEventListener('touchstart', (e) => {
+      if (e.touches.length === 1) shTouchY = e.touches[0].clientY;
+    }, { passive: true });
+    monolithSheetToggle.addEventListener('touchend', (e) => {
+      if (e.changedTouches.length !== 1) return;
+      const dy = e.changedTouches[0].clientY - shTouchY;
+      if (dy < -24 && !monolithSheetExpanded) setMonolithSheetExpanded(true, true);
+      else if (dy > 24 && monolithSheetExpanded) setMonolithSheetExpanded(false, true);
+    }, { passive: true });
+  }
+  const sunPhonesStage = document.querySelector('#sceneCases .titanium-phones-stage');
+  if (sunPhonesStage) {
+    let scTouchX = 0, scTouchY = 0;
+    sunPhonesStage.addEventListener('touchstart', (e) => {
+      if (e.touches.length === 1) { scTouchX = e.touches[0].clientX; scTouchY = e.touches[0].clientY; }
+    }, { passive: true });
+    sunPhonesStage.addEventListener('touchend', (e) => {
+      if (vw > 768 || e.changedTouches.length !== 1) return;
+      const dx = e.changedTouches[0].clientX - scTouchX;
+      const dy = e.changedTouches[0].clientY - scTouchY;
+      if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+        setMobileCase(mobileCaseIdx + (dx < 0 ? 1 : -1));
+        spaceSound.playClick(dx < 0 ? 1.06 : 0.96);
+      }
+    }, { passive: true });
+  }
+  cinemaVideo.addEventListener('ended', () => { setCinemaMode(false); jumpToProgress(1.0, true); });
+
+  // ========================================================================
+  // 5B. APPLE PRODUCT-PAGE MASKED FOCAL-BLUR TYPOGRAPHY + HERO SQUEEZE PHRASE
+  // ========================================================================
+  function initAppleRevealTypography() {
+    function splitWordsToAppleMasks(rootEl, state) {
+      const nodes = Array.from(rootEl.childNodes);
+      for (const node of nodes) {
+        if (node.nodeType === Node.TEXT_NODE) {
+          const text = node.textContent;
+          if (!text || !text.trim()) continue;
+          const frag = document.createDocumentFragment();
+          const tokens = text.split(/(\s+)/);
+          for (const tok of tokens) {
+            if (!tok) continue;
+            if (/^\s+$/.test(tok)) {
+              frag.appendChild(document.createTextNode(tok));
+            } else {
+              const wi = state.idx++;
+              const maskEl = document.createElement('span');
+              maskEl.className = 'ar-mask';
+              const wordEl = document.createElement('span');
+              wordEl.className = 'ar-word';
+              wordEl.style.setProperty('--wi', String(Math.min(wi, 12)));
+              wordEl.textContent = tok;
+              maskEl.appendChild(wordEl);
+              frag.appendChild(maskEl);
+            }
+          }
+          node.parentNode.replaceChild(frag, node);
+        } else if (node.nodeType === Node.ELEMENT_NODE && !node.classList.contains('ar-mask') && !node.getAttribute('aria-hidden')) {
+          splitWordsToAppleMasks(node, state);
+        }
+      }
+    }
+
+    document.querySelectorAll('[data-beam-reveal]').forEach((el) => {
+      if (el.dataset.appleBuilt) return;
+      el.dataset.appleBuilt = '1';
+      splitWordsToAppleMasks(el, { idx: 0 });
+    });
+
+    // Split Hero "дожимают трафик" into per-letter hydraulic squeeze spans (clean italic serif, zero decorative stars!)
+    if (heroLivingWord && !heroLivingWord.dataset.squeezeBuilt) {
+      heroLivingWord.dataset.squeezeBuilt = '1';
+      const raw = (heroLivingWord.textContent || '').trim();
+      const words = raw.split(/\s+/).filter(Boolean);
+      const frag = document.createDocumentFragment();
+
+      let gIdx = 0;
+      words.forEach((word) => {
+        const wSpan = document.createElement('span');
+        wSpan.className = 'sq-word';
+        const chars = Array.from(word);
+        const mid = (chars.length - 1) * 0.5;
+        chars.forEach((ch, ci) => {
+          const cSpan = document.createElement('span');
+          cSpan.className = 'sq-ch';
+          cSpan.style.setProperty('--fc', (ci - mid).toFixed(2));
+          cSpan.style.setProperty('--ci', String(gIdx++));
+          cSpan.textContent = ch;
+          wSpan.appendChild(cSpan);
+        });
+        frag.appendChild(wSpan);
+      });
+
+      heroLivingWord.textContent = '';
+      heroLivingWord.appendChild(frag);
+    }
+
+    // Build 1:1 RESTORE / QUANTUM 3D overlapping sculpted-shadow letters for Chapter 05 Black Hole title
+    document.querySelectorAll('[data-quantum-title]').forEach(buildQuantumLetters);
+
+    // Clickable Telegram service cards respect White-Label NDA stealth mode
+    document.querySelectorAll('.tg-card-link').forEach((link) => {
+      link.addEventListener('click', (e) => {
+        if (isWhiteLabel) e.preventDefault();
+      });
+    });
+  }
+  initAppleRevealTypography();
+
+  // ========================================================================
+  // 6. FLUID SLIDING NAV PILL + TELEPORT JUMP
+  // ========================================================================
+  const sceneLayers = Array.from(document.querySelectorAll('.scene-layer')).map(el => ({
+    el, start: parseFloat(el.dataset.start), end: parseFloat(el.dataset.end)
+  }));
+  const navLinks = Array.from(document.querySelectorAll('.nav-link'));
+  const navSliderPill = document.getElementById('navSliderPill');
+  const railDots = Array.from(document.querySelectorAll('.rail-dot'));
+
+  function updateNavSlider() {
+    const active = navLinks.find(b => b.classList.contains('is-active'));
+    if (!active || !navSliderPill) return;
+    navSliderPill.style.width = `${active.offsetWidth}px`;
+    navSliderPill.style.transform = `translateX(${active.offsetLeft - 4}px)`;
+  }
+
+  let suppressWarpCardSfxUntil = 0;
+
+  function jumpToProgress(p, instant = false) {
+    const clamped = Math.max(0, Math.min(1, p));
+    if (cinemaMode) setCinemaMode(false);
+    suppressWarpCardSfxUntil = performance.now() + 900;
+
+    const scrollFrac = clamped <= 0.001 ? 0 : clamped >= 0.999 ? 1 : pToCinemaFrac(clamped);
+    const dest = scrollFrac * getMaxScroll();
+    const useInstant = instant || horizonFinale.classList.contains('is-open') || clamped === 0 || clamped >= 0.99;
+    virtualScrollY = dest;
+    if (useInstant) {
+      currentScrollY = dest;
+      targetProgress = clamped;
+      smoothProgress = clamped;
+      setNativeScroll(dest);
+    }
+    // Pre-seek hidden paused <video> right after jumping to any chapter so hitting "Кино 60fps" starts in 0ms!
+    scheduleHiddenVideoPreSeek(clamped);
+  }
+
+  document.querySelectorAll('[data-jump]').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      spaceSound.playClick(1.0);
+      spaceSound.playTeleport();
+      jumpToProgress(parseFloat(btn.dataset.jump));
+    });
+  });
+
+  document.querySelectorAll('.world-pin').forEach(pin => {
+    pin.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = !pin.classList.contains('is-open');
+      document.querySelectorAll('.world-pin.is-open').forEach(o => o.classList.remove('is-open'));
+      pin.classList.toggle('is-open', willOpen);
+      pin.setAttribute('aria-expanded', String(willOpen));
+      spaceSound.playClick(willOpen ? 1.08 : 0.92);
+    });
+  });
+  document.addEventListener('click', () => document.querySelectorAll('.world-pin.is-open').forEach(p => p.classList.remove('is-open')));
+
+  const railDotJumps = railDots.map(d => parseFloat(d.dataset.jump) || 0);
+  let lastNavKey = '';
+  let lastAltText = '';
+  let lastTimeText = '';
+  let lastRailDotIdx = -1;
+  let lastRailScale = -1;
+  function updateThemeAndHud(p) {
+    let theme = 'moss', navKey = 'island', alt = `${(0.8 + p * 40).toFixed(1)} KM`;
+    if (p < 0.16) { theme = 'moss'; navKey = 'island'; }
+    else if (p < 0.31) { theme = 'orbit'; navKey = 'asteroid'; alt = `${Math.round(400 + (p - 0.16) * 28000)} KM`; }
+    else if (p < 0.395) { theme = 'mars'; navKey = 'mars'; alt = 'MARS'; }
+    else if (p < 0.462) { theme = 'gold'; navKey = 'sun'; alt = '5778 K'; }
+    else if (p < 0.520) { theme = 'orbit'; navKey = 'sun'; alt = 'LIGHTSPEED'; }
+    else if (p < 0.84) { theme = 'gold'; navKey = 'blackhole'; alt = p < 0.62 ? 'HORIZON' : p < 0.688 ? 'PLUNGE' : 'WARP 9C'; }
+    else if (p < 0.945) { theme = 'sprout'; navKey = 'navigator'; alt = 'GROWTH'; }
+    else { theme = 'gold'; navKey = 'navigator'; alt = '3D ORBIT'; }
+
+    if (document.body.dataset.theme !== theme) document.body.dataset.theme = theme;
+    if (railAlt && alt !== lastAltText) { lastAltText = alt; railAlt.textContent = alt; }
+    const sec = pToVideoTime(p);
+    const timeStr = `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
+    if (railTime && timeStr !== lastTimeText) { lastTimeText = timeStr; railTime.textContent = timeStr; }
+    const scaleQ = Math.round(p * 1000) / 1000;
+    if (railFill && scaleQ !== lastRailScale) {
+      lastRailScale = scaleQ;
+      railFill.style.transform = `scaleY(${scaleQ})`;
+    }
+
+    if (navKey !== lastNavKey) {
+      lastNavKey = navKey;
+      navLinks.forEach(b => b.classList.toggle('is-active', b.dataset.nav === navKey));
+      updateNavSlider();
+    }
+
+    let closestIdx = 0, minD = 99;
+    for (let i = 0; i < railDotJumps.length; i++) {
+      const diff = Math.abs(railDotJumps[i] - p);
+      if (diff < minD) { minD = diff; closestIdx = i; }
+    }
+    if (closestIdx !== lastRailDotIdx) {
+      if (lastRailDotIdx >= 0 && railDots[lastRailDotIdx]) railDots[lastRailDotIdx].classList.remove('is-active');
+      if (railDots[closestIdx]) railDots[closestIdx].classList.add('is-active');
+      lastRailDotIdx = closestIdx;
+    }
+  }
+
+  const cloudMatchVeil = document.getElementById('cloudMatchVeil');
+  const horizonUiEl = horizonFinale ? horizonFinale.querySelector('.horizon-ui') : null;
+  let finaleEnterAnim = 1.0;
+
+  function updateScenes(p, nowSec, dt = 0.016) {
+    if (!cinemaMode || bhCanvasOverlayOnCinema) {
+      if (p < 0.988) {
+        const bx = -smoothMX * 7.0;
+        const by = -smoothMY * 4.5;
+        videoCanvas.style.transform = `translate3d(${bx.toFixed(1)}px, ${by.toFixed(1)}px, 0) scale(1.024)`;
+      } else {
+        videoCanvas.style.transform = 'none';
+      }
+    }
+
+    // Global translucent #floatingStartPill visibility is driven cleanly in tick() across all stages!
+
+    // Smooth Awwwards Cloud-Ascent -> Curved Blue Earth Horizon -> Live 3D Earth Match-Cut!
+    // Video clouds finish parting onto Earth's real bottom-26% curved horizon at p = 0.984..0.998
+    const matchStart = 0.981;
+    const matchEnd = 0.999;
+    const rawMatchT = smoothstep(matchStart, matchEnd, p);
+    const finaleOpen = p >= 0.985;
+
+    // Silky Azure-White Atmospheric Starlight Veil peaking right across the video -> WebGL handoff (0.979..0.994)
+    if (cloudMatchVeil) {
+      const veilU = Math.max(0, Math.min(1, (p - 0.979) / 0.015));
+      const veilAlpha = (p > 0.979 && p < 0.994) ? Math.sin(veilU * Math.PI) * 0.72 : 0;
+      cloudMatchVeil.style.opacity = veilAlpha.toFixed(3);
+    }
+
+    if (finaleOpen !== horizonFinale.classList.contains('is-open')) {
+      horizonFinale.classList.toggle('is-open', finaleOpen);
+      document.body.classList.toggle('w11-open', finaleOpen);
+      horizonFinale.setAttribute('aria-hidden', String(!finaleOpen));
+      if (finaleOpen) {
+        if (!horizonEngine) initHorizon3D();
+        if (horizonEngine && horizonEngine.resetDive) horizonEngine.resetDive();
+        // When jumping straight to 1.0 (e.g. Cinema end or nav button), gracefully glide Earth up from horizon!
+        finaleEnterAnim = p >= 0.998 ? 0.08 : rawMatchT;
+        if (p >= 0.982 && p < 0.998 && hzIndex !== 0) {
+          selectHorizonWorld(0);
+        } else {
+          updateHorizonCopy(hzIndex, true);
+        }
+      } else {
+        finaleEnterAnim = 0;
+        if (hzHoverCue) hzHoverCue.classList.remove('is-visible');
+        horizonFinale.classList.remove('is-hovering-center');
+      }
+    }
+
+    // Pre-initialize 3D Earth early (p >= 0.955) so GPU textures & shaders are 100% hot before handoff!
+    if (p >= 0.955 && !horizonEngine) initHorizon3D();
+
+    // Advance smooth dolly-rise ALWAYS whenever Finale opens (NEVER gets stuck on bare Earth when scrolling past p=0.985!)
+    if (finaleOpen) {
+      finaleEnterAnim = Math.min(1.0, finaleEnterAnim + dt * 1.18);
+      if (!cinemaMode && p < 0.999) {
+        const maxS = getMaxScroll();
+        virtualScrollY = maxS;
+        currentScrollY += (maxS - currentScrollY) * Math.min(1, dt * 6.0);
+        targetProgress = 1.0;
+        smoothProgress += (1.0 - smoothProgress) * Math.min(1, dt * 6.0);
+      }
+    }
+    const effectiveEnterT = finaleOpen ? Math.max(rawMatchT, finaleEnterAnim) : rawMatchT;
+
+    if (horizonEngine && horizonEngine.setEnterProgress && (p >= 0.975 || finaleOpen)) {
+      horizonEngine.setEnterProgress(effectiveEnterT);
+    }
+
+    const canvasFade = smoothstep(0.980, 0.991, p);
+    if (canvasFade > 0.005 && !finaleOpen) {
+      horizonFinale.style.visibility = 'visible';
+      horizonFinale.style.opacity = canvasFade.toFixed(3);
+      horizonFinale.style.transform = 'none';
+    } else if (finaleOpen) {
+      horizonFinale.style.visibility = '';
+      horizonFinale.style.opacity = '';
+      horizonFinale.style.transform = '';
+    } else {
+      horizonFinale.style.visibility = '';
+      horizonFinale.style.opacity = '';
+      horizonFinale.style.transform = '';
+    }
+
+    // Reveal 3D Finale UI copy & tabs gracefully AFTER 3D Earth completes its match-cut glide
+    if (horizonUiEl) {
+      const uiFade = finaleOpen ? smoothstep(0.38, 0.94, effectiveEnterT) : 0;
+      horizonUiEl.style.opacity = uiFade.toFixed(3);
+      horizonUiEl.style.transform = `translateY(${((1 - uiFade) * 14).toFixed(1)}px)`;
+    }
+
+    for (let i = 0; i < sceneLayers.length; i++) {
+      const l = sceneLayers[i];
+      const nextState = finaleOpen ? 'past' : (p < l.start ? 'before' : p > l.end ? 'past' : 'active');
+      if (l.state !== nextState) {
+        l.state = nextState;
+        l.el.classList.toggle('is-active', nextState === 'active');
+        l.el.classList.toggle('is-past', nextState === 'past');
+        l.el.classList.toggle('is-before', nextState === 'before');
+      }
+    }
+
+    // Drive Progressive Non-Clickable Hyperspace Process Map in Sync with Flight Progress!
+    updateWarpProcessMap(p);
+  }
+
+  // ========================================================================
+  // 7. CHAPTER 05: 5-ACT RADIAL DRUM CHOREOGRAPHY
+  //    Act 0 (Лендинг): Gargantua + Planet (Calm / Glitch Reset from Act 4->0)
+  //    Act 1 (Многостраничник): GLITCH -> Switches directly onto Astronaut
+  //    Act 2 (3D / Кино-сайт): IMPACT ZOOM -> Heavy bass-drop slam closer onto Astronaut (no glitch!)
+  //    Act 3 (Telegram-бот): IMPACT THUMP -> No plunge, universe starts steadily TREMBLING
+  //    Act 4 (Редизайн сайта): CRITICAL IMPACT -> Stronger VIOLENT TREMOR + SCREEN EDGES BREAKING APART
+  // ========================================================================
+  const DRUM_ITEMS = [
+    { short: 'Лендинг · Директ', title: 'Лендинг под Яндекс Директ', tag: '1-2 ДНЯ · ОПТ ПАРТНЁРА', wlTag: '1-2 ДНЯ · ПОД ТРАФИК', priceLabel: '8 000 ₽', cost: 8000, defaultSell: 28000, days: 2, shotStart: 0.524, shotEnd: 0.556, zoom: 1.00, tremor: 0, edgeBreak: 0, fx: 'glitch' },
+    { short: 'Многостраничник', title: 'Многостраничный сайт + виджеты', tag: '3-5 ДНЕЙ · ОПТ ПАРТНЁРА', wlTag: '3-5 ДНЕЙ · МНОГОСТРАНИЧНИК', priceLabel: '16 000 ₽', cost: 16000, defaultSell: 48000, days: 4, shotStart: 0.566, shotEnd: 0.586, zoom: 1.00, tremor: 0, edgeBreak: 0, fx: 'glitch' },
+    { short: '3D / Кино-сайт', title: 'Премиум 3D · Motion · Кино-сайт', tag: '5-7 ДНЕЙ · КАСТОМ', wlTag: '5-7 ДНЕЙ · ПРЕМИУМ 3D', priceLabel: 'от 20 000 ₽', cost: 20000, defaultSell: 68000, days: 6, shotStart: 0.580, shotEnd: 0.598, zoom: 1.16, tremor: 0, edgeBreak: 0, fx: 'impact_zoom' },
+    { short: 'Telegram-бот', title: 'Telegram-бот · Mini App', tag: '1-3 ДНЯ · ЗАЯВКИ И MINI APP', wlTag: '1-3 ДНЯ · TELEGRAM-БОТ', priceLabel: 'от 10 000 ₽', cost: 10000, defaultSell: 40000, days: 2, shotStart: 0.592, shotEnd: 0.604, zoom: 1.16, tremor: 1.0, edgeBreak: 0, fx: 'impact_tremor' },
+    { short: 'Редизайн сайта', title: 'Редизайн готового сайта', tag: '2-3 ДНЯ · ОБНОВЛЕНИЕ ПОД КЛЮЧ', wlTag: '2-3 ДНЯ · РЕДИЗАЙН', priceLabel: 'от 10 000 ₽', cost: 10000, defaultSell: 35000, days: 3, shotStart: 0.602, shotEnd: 0.610, zoom: 1.19, tremor: 2.0, edgeBreak: 1.0, fx: 'impact_overload' }
+  ];
+
+  const ricoTicksSvg = document.getElementById('ricoTicksSvg');
+  if (ricoTicksSvg) {
+    let svgMarkup = '';
+    const cx = 210, cy = 140, rOut = 186;
+    for (let a = -44; a <= 44; a += 4) {
+      const rad = ((180 + a) * Math.PI) / 180;
+      const major = a % 16 === 0;
+      const rIn = major ? rOut - 18 : rOut - 9;
+      const x1 = cx + Math.cos(rad) * rOut, y1 = cy + Math.sin(rad) * rOut;
+      const x2 = cx + Math.cos(rad) * rIn, y2 = cy + Math.sin(rad) * rIn;
+      svgMarkup += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${major ? 'rgba(255,216,132,0.88)' : 'rgba(255,216,132,0.34)'}" stroke-width="${major ? 1.8 : 1}"/>`;
+    }
+    ricoTicksSvg.innerHTML = svgMarkup;
+  }
+
+  let w06Idx = 0;
+  let w06Auto = true;
+  let currentSellPrice = 28000;
+  let displayProfit = 20000;
+  let targetProfit = 20000;
+
+  // iPhone-Timer Swipe Wheel Underdamped Elastic Spring + Juicy Pop-Zoom State
+  let dialPos = 0;
+  let dialVel = 0;
+  let dialTargetPos = 0;
+  let dialDragging = false;
+  let dialHasTarget = false;
+  let dialLastY = 0;
+  let dialLastT = 0;
+  let dialDragDist = 0;
+  let dialPop = 0;
+  let dialPopVel = 0;
+  let reticleFireTimer = 0;
+  let monolithSwapTimer = 0;
+
+  const w06Drum = document.getElementById('w06Drum');
+  const w06Track = document.getElementById('w06Track');
+  const ricoLaserLock = w06Drum ? w06Drum.querySelector('.rico-laser-lock') : null;
+  const ricoReticleDot = w06Drum ? w06Drum.querySelector('.rico-reticle-dot') : null;
+  const marginColumn = document.getElementById('marginColumn');
+  const sellVal = document.getElementById('sellVal');
+  const profitVal = document.getElementById('profitVal');
+  const costVal = document.getElementById('costVal');
+  const monthVal = document.getElementById('monthVal');
+  const roiBadge = document.getElementById('roiBadge');
+  const markupPctBadge = document.getElementById('markupPctBadge');
+  const markupSlider = document.getElementById('markupSlider');
+  const markupFill = document.getElementById('markupFill');
+  const markupKnob = document.getElementById('markupKnob');
+  const calcTgLink = document.getElementById('calcTgLink');
+  const sparkLine = document.getElementById('sparkLine');
+  const sparkArea = document.getElementById('sparkArea');
+  const sparkDot = document.getElementById('sparkDot');
+  const miniCal = document.getElementById('miniCal');
+  const calDaysLbl = document.getElementById('calDaysLbl');
+
+  const calDots = [];
+  if (miniCal) {
+    for (let i = 0; i < 14; i++) {
+      const d = document.createElement('span');
+      d.className = 'cal-dot';
+      miniCal.appendChild(d);
+      calDots.push(d);
+    }
+  }
+
+  function updateMiniCalendar(days) {
+    if (calDaysLbl) calDaysLbl.textContent = days === 1 ? '1 день' : days <= 4 ? `${days} дня` : `${days} дней`;
+    calDots.forEach((dot, i) => {
+      dot.classList.toggle('is-work', i >= 1 && i < 1 + days);
+      dot.classList.toggle('is-launch', i === 1 + days);
+    });
+  }
+
+  // Magnifying Tick-Ruler Scrubber (msedge_wvLKhUc5eD) + Synchronized Explicit Markup Slider!
+  const priceRuler = document.getElementById('priceRuler');
+  const PRICE_MIN = 14000, PRICE_MAX = 90000, RULER_TICKS = 33;
+  const priceTicks = [];
+  if (priceRuler) {
+    for (let i = 0; i < RULER_TICKS; i++) {
+      const t = document.createElement('span');
+      t.className = 'ruler-tick' + (i % 4 === 0 ? ' is-major' : '');
+      priceRuler.appendChild(t);
+      priceTicks.push(t);
+    }
+  }
+
+  function highlightRuler(ticks, ratio) {
+    const idx = Math.round(ratio * (ticks.length - 1));
+    ticks.forEach((t, i) => {
+      const d = Math.abs(i - idx);
+      t.classList.toggle('is-hot', d === 0);
+      t.classList.toggle('is-near', d === 1 || d === 2);
+    });
+  }
+
+  function syncSliderVisuals(ratio) {
+    const pct = Math.max(0, Math.min(100, ratio * 100));
+    if (markupFill) markupFill.style.width = `${pct.toFixed(2)}%`;
+    if (markupKnob) markupKnob.style.left = `${pct.toFixed(2)}%`;
+    highlightRuler(priceTicks, ratio);
+  }
+
+  function setSellPriceFromRatio(ratio) {
+    const clamped = Math.max(0, Math.min(1, ratio));
+    const cur = DRUM_ITEMS[w06Idx];
+    const minP = Math.max(PRICE_MIN, cur.cost + 4000);
+    const raw = minP + clamped * (PRICE_MAX - minP);
+    const nextPrice = Math.round(raw / 1000) * 1000;
+    const changed = nextPrice !== currentSellPrice;
+    currentSellPrice = nextPrice;
+    if (markupSlider) {
+      markupSlider.min = String(minP);
+      markupSlider.max = String(PRICE_MAX);
+      markupSlider.value = String(currentSellPrice);
+    }
+    syncSliderVisuals(clamped);
+    updateMarginTelemetry();
+    if (changed) spaceSound.playSliderTick(clamped);
+  }
+
+  if (markupSlider) {
+    markupSlider.addEventListener('input', () => {
+      w06Auto = false;
+      const cur = DRUM_ITEMS[w06Idx];
+      const minP = Math.max(PRICE_MIN, cur.cost + 4000);
+      const nextPrice = Math.max(minP, Math.min(PRICE_MAX, parseInt(markupSlider.value, 10) || cur.defaultSell));
+      const changed = nextPrice !== currentSellPrice;
+      currentSellPrice = nextPrice;
+      const ratio = (currentSellPrice - minP) / Math.max(1, PRICE_MAX - minP);
+      syncSliderVisuals(ratio);
+      updateMarginTelemetry();
+      if (changed) spaceSound.playSliderTick(ratio);
+    });
+  }
+
+  if (priceRuler) {
+    let dragging = false;
+    const handlePointer = (e) => {
+      const r = priceRuler.getBoundingClientRect();
+      setSellPriceFromRatio((e.clientX - r.left) / r.width);
+    };
+    priceRuler.addEventListener('pointerdown', (e) => {
+      w06Auto = false; dragging = true; priceRuler.setPointerCapture(e.pointerId); handlePointer(e);
+    });
+    priceRuler.addEventListener('pointermove', (e) => { if (dragging) handlePointer(e); });
+    priceRuler.addEventListener('pointerup', () => { dragging = false; });
+  }
+
+  function wrapDialIdx(pos) {
+    const n = DRUM_ITEMS.length;
+    return ((Math.round(pos) % n) + n) % n;
+  }
+
+  function triggerBlackHoleStage(newIdx, isTimelineCue = false) {
+    const inBhScene =
+      smoothProgress >= 0.515 &&
+      smoothProgress <= 0.630 &&
+      !horizonFinale.classList.contains('is-open');
+    if (!inBhScene) return;
+
+    const item = DRUM_ITEMS[newIdx];
+    if (!item) return;
+
+    const prevStage = bhStage;
+    bhStage = newIdx;
+    bhGlitchFromP = bhShotActive ? bhShotP : smoothProgress;
+    bhGlitchSeed = (bhGlitchSeed + 1) % 997;
+    lastRenderKey = '';
+
+    // Determine exact transition effect per act:
+    // - Act 0: ONLY glitch-reset when returning from Astronaut acts (1..4 -> 0); calm on initial arrival!
+    // - Act 1: THE ONE EPIC UNIVERSE GLITCH onto the Astronaut!
+    // - Act 2: Heavy Impact Zoom punch (ZERO glitch!)
+    // - Act 3: Heavy Gravity Thump -> steady Tremor (ZERO glitch, no plunge!)
+    // - Act 4: Critical Impact -> Violent Tremor + Breaking Perimeter Screen Edges!
+    let fx = item.fx || 'none';
+    if (newIdx === 0) {
+      const returningFromAstronaut = prevStage > 0 || (bhShotActive && bhGlitchFromP >= 0.560) || (!isTimelineCue && smoothProgress >= 0.560);
+      fx = returningFromAstronaut ? 'glitch' : 'none';
+    }
+
+    bhFxType = fx;
+    if (fx === 'glitch') { bhFxDur = 0.50; bhFxElapsed = 0; }
+    else if (fx === 'impact_zoom') { bhFxDur = 0.46; bhFxElapsed = 0; }
+    else if (fx === 'impact_tremor') { bhFxDur = 0.36; bhFxElapsed = 0; }
+    else if (fx === 'impact_overload') { bhFxDur = 0.40; bhFxElapsed = 0; }
+    else { bhFxDur = 0.01; bhFxElapsed = 1.0; }
+    if (fx !== 'none') spaceSound.playBlackHoleFx(fx);
+
+    bhTargetZoom = item.zoom || 1.0;
+    bhTremorTarget = item.tremor || 0;
+    bhEdgeBreakTarget = item.edgeBreak || 0;
+
+    if (cinemaMode) {
+      bhShotActive = false;
+      // On manual click/swipe in Cinema 60fps, immediately warp the 60fps video to that act's shot & keep playing!
+      if (!isTimelineCue) {
+        const dur = getActiveCinemaDur();
+        const targetT = Math.max(0, Math.min(dur - 0.25, pToVideoTime(item.shotStart)));
+        cinemaPendingSeek = -1;
+        try { cinemaVideo.currentTime = targetT; } catch (_) {}
+        if (cinemaVideo.paused) {
+          cinemaVideo.play().catch(() => { cinemaVideo.muted = true; cinemaVideo.play().catch(() => {}); });
+        }
+      } else {
+        cinemaPendingSeek = -1;
+      }
+    } else {
+      // Manual drum control: lock cleanly into this act's signature Astronaut/Planet shot (NEVER falling into tunnel!)
+      bhShotActive = true;
+      bhShotP = item.shotStart;
+      bhShotEnd = item.shotEnd;
+    }
+
+    // Subtle visual shimmer on right Titanium Monolith for Glitch & Impact beats
+    if (marginColumn && fx !== 'none') {
+      marginColumn.classList.remove('is-glitch-swap');
+      void marginColumn.offsetWidth;
+      marginColumn.classList.add('is-glitch-swap');
+      clearTimeout(monolithSwapTimer);
+      monolithSwapTimer = setTimeout(() => marginColumn.classList.remove('is-glitch-swap'), 380);
+    }
+  }
+
+  // Choreographed 4-Beat Timeline during Кино 60fps & Автополёт:
+  // 0 (0.520): Calm Planet+Gargantua -> 1 (0.5585): GLITCH onto Astronaut -> 2 (0.582): IMPACT ZOOM -> 3 (0.602): IMPACT + TREMOR -> Plunge into Black Hole!
+  let cueTriggerFlag = false;
+  function updateBhTimelineCues(p) {
+    if (p < 0.505 || p > 0.642) {
+      bhCueStage = -1;
+      return;
+    }
+    if (!cinemaMode) return;
+    if (dialDragging) return;
+
+    if (p >= 0.520 && p < 0.560 && bhCueStage < 0) {
+      bhCueStage = 0;
+      bhStage = 0;
+      bhTargetZoom = 1.0;
+      bhTremorTarget = 0;
+      bhEdgeBreakTarget = 0;
+      if (w06Idx !== 0) {
+        cueTriggerFlag = true;
+        spinDialToIndex(0, true);
+      }
+    } else if (p >= 0.5624 && bhCueStage < 1) {
+      // Timed 0.18s before exact Planet->Astronaut cut (p = 0.56342) so glitch peaks RIGHT ON THE CUT!
+      bhCueStage = 1;
+      cueTriggerFlag = true;
+      spinDialToIndex(1, true);
+      if (w06Idx === 1) { fireDialLockJuice(); triggerBlackHoleStage(1, true); }
+    } else if (p >= 0.584 && bhCueStage < 2) {
+      bhCueStage = 2;
+      cueTriggerFlag = true;
+      spinDialToIndex(2, true);
+      if (w06Idx === 2) { fireDialLockJuice(); triggerBlackHoleStage(2, true); }
+    } else if (p >= 0.602 && bhCueStage < 3) {
+      bhCueStage = 3;
+      cueTriggerFlag = true;
+      spinDialToIndex(3, true);
+      if (w06Idx === 3) { fireDialLockJuice(); triggerBlackHoleStage(3, true); }
+    }
+  }
+
+  function fireDialLockJuice() {
+    // Elastic Pop-Zoom punch right at the moment the service locks into the golden laser reticle!
+    dialPop = 1.0;
+    dialPopVel = 4.6;
+
+    if (ricoLaserLock) {
+      ricoLaserLock.classList.add('is-firing');
+      clearTimeout(reticleFireTimer);
+      reticleFireTimer = setTimeout(() => ricoLaserLock.classList.remove('is-firing'), 380);
+    }
+    if (ricoReticleDot && livingFX && livingFX.emitBurst && smoothProgress >= 0.51 && smoothProgress <= 0.63) {
+      const r = ricoReticleDot.getBoundingClientRect();
+      if (r.width > 0 && r.top > 0 && r.top < vh) {
+        livingFX.emitBurst(r.left + r.width * 0.5, r.top + r.height * 0.5, '255,214,122', 18);
+      }
+    }
+  }
+
+  function spinDialToIndex(targetIdx, withKick = true) {
+    const n = DRUM_ITEMS.length;
+    const curWrapped = ((dialPos % n) + n) % n;
+    let delta = targetIdx - curWrapped;
+    if (delta > n / 2) delta -= n;
+    if (delta < -n / 2) delta += n;
+    dialTargetPos = dialPos + delta;
+    dialHasTarget = true;
+    // Juicy physical wheel inertia kick (~11% elastic overshoot, never overshooting into wrong neighbor!)
+    dialVel = withKick && Math.abs(delta) > 0.05 ? Math.sign(delta) * Math.min(5.2, 2.9 + Math.abs(delta) * 1.1) : 0;
+  }
+
+  const w06Nodes = DRUM_ITEMS.map((item, i) => {
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.className = 'w06-item';
+    el.dataset.dialIdx = String(i);
+    el.innerHTML = `<span class="w06-item-name">${item.short}</span><span class="w06-item-price" data-w06-p>${item.priceLabel}</span>`;
+    el.addEventListener('click', (e) => {
+      // Keyboard activation (Enter/Space); pointer clicks are handled deterministically on pointerup!
+      if (e.detail !== 0) return;
+      w06Auto = false;
+      spinDialToIndex(i, true);
+    });
+    if (w06Track) w06Track.appendChild(el);
+    return el;
+  });
+
+  function fmtRub(n) { return Math.round(n).toLocaleString('ru-RU').replace(/ /g, '\u00A0') + '\u00A0₽'; }
+
+  function syncRulerToDrum() {
+    const cur = DRUM_ITEMS[w06Idx];
+    currentSellPrice = cur.defaultSell;
+    const minP = Math.max(PRICE_MIN, cur.cost + 4000);
+    const ratio = (currentSellPrice - minP) / Math.max(1, PRICE_MAX - minP);
+    if (markupSlider) {
+      markupSlider.min = String(minP);
+      markupSlider.max = String(PRICE_MAX);
+      markupSlider.value = String(currentSellPrice);
+    }
+    syncSliderVisuals(Math.max(0, Math.min(1, ratio)));
+    updateMiniCalendar(cur.days);
+    updateMarginTelemetry();
+  }
+
+  function updateMarginTelemetry() {
+    const cur = DRUM_ITEMS[w06Idx];
+    const profit = Math.max(0, currentSellPrice - cur.cost);
+    targetProfit = profit;
+    const roi = (currentSellPrice / cur.cost).toFixed(1);
+    const markupPct = Math.round((profit / cur.cost) * 100);
+    if (sellVal) sellVal.textContent = fmtRub(currentSellPrice);
+    if (costVal) costVal.textContent = fmtRub(cur.cost);
+    if (monthVal) monthVal.textContent = '+' + fmtRub(profit * 4);
+    if (roiBadge) roiBadge.textContent = `×${roi} ROI`;
+    if (markupPctBadge) markupPctBadge.textContent = `+${markupPct}% наценка`;
+
+    const norm = Math.min(1, profit / 65000);
+    const yEnd = Math.round(24 - norm * 19);
+    const yMid = Math.round(33 - norm * 14);
+    const dLine = `M 0 38 Q 42 35, 70 ${yMid} T 140 ${yEnd}`;
+    if (sparkLine) sparkLine.setAttribute('d', dLine);
+    if (sparkArea) sparkArea.setAttribute('d', `${dLine} L 140 42 L 0 42 Z`);
+    if (sparkDot) sparkDot.setAttribute('cy', String(yEnd));
+
+    if (calcTgLink) {
+      const msg = `Привет! Интересует формат «${cur.title}» (${cur.priceLabel}). Хочу обсудить проект.`;
+      calcTgLink.href = `https://t.me/${TG_HANDLE}?text=${encodeURIComponent(msg)}`;
+    }
+  }
+
+  function renderRicoDial() {
+    const n = DRUM_ITEMS.length;
+    const activeIdx = wrapDialIdx(dialPos);
+
+    if (activeIdx !== w06Idx) {
+      w06Idx = activeIdx;
+      syncRulerToDrum();
+      fireDialLockJuice();
+      spaceSound.playDialTick(dialVel);
+      triggerBlackHoleStage(activeIdx, cueTriggerFlag);
+      cueTriggerFlag = false;
+    }
+
+    const velTilt = Math.max(-6.5, Math.min(6.5, dialVel * 0.58));
+    const popVal = Math.max(0, dialPop);
+    const isMobDial = vw <= 768;
+
+    w06Nodes.forEach((node, i) => {
+      let d = ((i - dialPos) % n + n) % n;
+      if (d > n / 2) d -= n;
+      const abs = Math.abs(d);
+      const focus = Math.max(0, 1 - abs * 2.0); // 1.0 dead-center, 0.0 at >= 0.5 away
+
+      // Juicy in-the-moment Pop-Zoom (Desktop + Native Compact Curved Mobile Radial Drum!)
+      const scale = isMobDial
+        ? (0.80 + focus * 0.22 + focus * popVal * 0.12)
+        : (0.85 + focus * 0.27 + focus * popVal * 0.16);
+      const angleDeg = d * (isMobDial ? 9.5 : 11.2) + velTilt * (1 - focus * 0.6);
+      const arcX = isMobDial
+        ? Math.min(42, abs * abs * 9.5) - focus * (2 + popVal * 4)
+        : Math.min(76, abs * abs * 14.5) - focus * (4 + popVal * 6);
+      const arcY = d * (isMobDial ? 35 : 49);
+      const blurPx = Math.min(isMobDial ? 2.4 : 4.2, Math.pow(abs, 1.55) * 0.44);
+      const opacity = Math.max(0, Math.min(1, 1 - Math.pow(abs / (isMobDial ? 2.0 : 2.55), 1.55)));
+
+      node.style.transform = `translate3d(${arcX.toFixed(1)}px, calc(-50% + ${arcY.toFixed(1)}px), 0) rotate(${angleDeg.toFixed(2)}deg) scale(${scale.toFixed(3)})`;
+      node.style.filter = (!cinemaMode && blurPx > 0.05) ? `blur(${blurPx.toFixed(2)}px)` : 'none';
+      node.style.opacity = opacity.toFixed(3);
+      node.style.pointerEvents = abs <= (isMobDial ? 1.85 : 2.15) ? 'auto' : 'none';
+      node.style.zIndex = String(Math.max(1, 18 - Math.round(abs * 4)));
+      const isCur = i === activeIdx && abs < 0.48;
+      node.classList.toggle('is-cur', isCur);
+      node.classList.toggle('is-popping', isCur && popVal > 0.18);
+
+      const pEl = node.querySelector('[data-w06-p]');
+      if (pEl) pEl.style.display = isWhiteLabel ? 'none' : '';
+    });
+
+    if (ricoTicksSvg) {
+      const frac = dialPos - Math.round(dialPos);
+      const stretchY = 1 + Math.min(0.14, Math.abs(dialVel) * 0.014 + popVal * 0.06);
+      ricoTicksSvg.style.transform = `translateY(${(-frac * (isMobDial ? 16 : 22)).toFixed(1)}px) scaleY(${stretchY.toFixed(3)})`;
+    }
+
+    const cur = DRUM_ITEMS[w06Idx];
+    const dTag = document.getElementById('drumTag');
+    const dTitle = document.getElementById('drumTitle');
+    if (dTag) dTag.textContent = isWhiteLabel ? cur.wlTag : cur.tag;
+    if (dTitle) dTitle.textContent = cur.title;
+  }
+
+  function updateDialPhysics(dt) {
+    let needsRender = false;
+
+    // Step elastic Pop-Zoom bounce spring on active service pill
+    if (Math.abs(dialPop) > 0.002 || Math.abs(dialPopVel) > 0.01) {
+      const popAcc = -dialPop * 165 - dialPopVel * 14.5;
+      dialPopVel += popAcc * dt;
+      dialPop += dialPopVel * dt;
+      needsRender = true;
+    } else if (dialPop !== 0) {
+      dialPop = 0;
+      dialPopVel = 0;
+      needsRender = true;
+    }
+
+    if (!dialDragging) {
+      if (dialHasTarget) {
+        // Second-order underdamped titanium wheel spring: juicy ~11% overshoot + snappy lock-in!
+        const diff = dialTargetPos - dialPos;
+        const acc = diff * 195 - dialVel * 18.5;
+        dialVel += acc * dt;
+        dialPos += dialVel * dt;
+        needsRender = true;
+        if (Math.abs(diff) < 0.0018 && Math.abs(dialVel) < 0.018) {
+          dialPos = dialTargetPos;
+          dialVel = 0;
+          dialHasTarget = false;
+        }
+      } else if (Math.abs(dialVel) > 0.025) {
+        // Authentic iOS Timer inertial coasting + deceleration
+        dialPos += dialVel * dt;
+        dialVel *= Math.exp(-dt * 4.2);
+        needsRender = true;
+        if (Math.abs(dialVel) <= 0.65) {
+          dialTargetPos = Math.round(dialPos);
+          dialHasTarget = true;
+        }
+      } else {
+        const nearest = Math.round(dialPos);
+        if (Math.abs(nearest - dialPos) > 0.001) {
+          dialTargetPos = nearest;
+          dialHasTarget = true;
+          needsRender = true;
+        }
+      }
+    }
+
+    if (needsRender) renderRicoDial();
+  }
+
+  // Left-Mouse-Button Vertical Drag/Swipe + Direct Pill Click on #w06Drum (NEVER hijacks page wheel scroll!)
+  if (w06Drum) {
+    const PX_PER_ITEM = 64;
+    let dialDownItemIdx = -1;
+    let dialCaptured = false;
+    let dialDragStartPos = 0;
+
+    w06Drum.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      w06Auto = false;
+      const itemBtn = e.target.closest('.w06-item');
+      dialDownItemIdx = itemBtn ? parseInt(itemBtn.dataset.dialIdx, 10) : -1;
+      dialCaptured = false;
+      dialDragging = true;
+      dialHasTarget = false;
+      dialVel = 0;
+      dialDragStartPos = dialPos;
+      dialLastY = e.clientY;
+      dialLastT = performance.now();
+      dialDragDist = 0;
+      w06Drum.classList.add('is-dragging');
+    });
+
+    w06Drum.addEventListener('pointermove', (e) => {
+      if (!dialDragging) return;
+      const now = performance.now();
+      const dy = e.clientY - dialLastY;
+      const dtMs = Math.max(8, now - dialLastT);
+      dialDragDist += Math.abs(dy);
+      if (dialDragDist > 5 && !dialCaptured) {
+        dialCaptured = true;
+        try { w06Drum.setPointerCapture(e.pointerId); } catch (_) {}
+      }
+      if (dialDragDist > 5) {
+        // Dragging UP (dy < 0) advances to next service (+1); dragging DOWN (dy > 0) rolls back (-1)
+        const pxPerItem = vw <= 768 ? 44 : PX_PER_ITEM;
+        const deltaItems = -dy / pxPerItem;
+        dialPos += deltaItems;
+        const instVel = Math.max(-4.2, Math.min(4.2, (deltaItems / dtMs) * 1000));
+        dialVel = dialVel * 0.65 + instVel * 0.35;
+        renderRicoDial();
+      }
+      dialLastY = e.clientY;
+      dialLastT = now;
+    });
+
+    const endDialDrag = () => {
+      if (!dialDragging) return;
+      dialDragging = false;
+      dialCaptured = false;
+      w06Drum.classList.remove('is-dragging');
+      if (dialDragDist <= 6) {
+        if (dialDownItemIdx >= 0) {
+          spinDialToIndex(dialDownItemIdx, true);
+        } else {
+          dialTargetPos = Math.round(dialPos);
+          dialHasTarget = true;
+          dialVel = 0;
+        }
+      } else {
+        // Controlled mechanical detent snap: one vertical LMB drag = exact intended step, zero uncontrolled overspin!
+        const moved = dialPos - dialDragStartPos;
+        let target;
+        if (Math.abs(moved) < 0.32 && Math.abs(dialVel) > 1.1) {
+          target = Math.round(dialDragStartPos) + Math.sign(dialVel);
+        } else {
+          const momentum = Math.max(-0.28, Math.min(0.28, dialVel * 0.07));
+          target = Math.round(dialPos + momentum);
+        }
+        dialTargetPos = target;
+        dialHasTarget = true;
+        dialVel = Math.max(-3.6, Math.min(3.6, dialVel * 0.45));
+      }
+      dialDownItemIdx = -1;
+    };
+    w06Drum.addEventListener('pointerup', endDialDrag);
+    w06Drum.addEventListener('pointercancel', endDialDrag);
+  }
+
+  syncRulerToDrum();
+  renderRicoDial();
+
+  // ========================================================================
+  // 8. CHAPTER 06: PROGRESSIVE NON-CLICKABLE HYPERSPACE PROCESS MAP
+  //    Stages emerge one-by-one from deep Z-space as you fly through the warp tunnel!
+  // ========================================================================
+  const warpNodes = Array.from(document.querySelectorAll('#warpNodes .warp-node'));
+  const warpMapCards = Array.from(document.querySelectorAll('#warpCards .warp-map-card'));
+  const warpConduitFill = document.getElementById('warpConduitFill');
+  let lastWarpStage = -1;
+
+  function updateWarpProcessMap(p) {
+    if (!warpMapCards.length) return;
+    const warpStart = 0.700;
+    const warpEnd = 0.806;
+    const frac = Math.max(0, Math.min(1, (p - warpStart) / (warpEnd - warpStart)));
+    if (warpConduitFill) {
+      warpConduitFill.style.width = `${(frac * 100).toFixed(1)}%`;
+    }
+    const stage = p < warpStart ? -1 : Math.min(3, Math.floor(frac * 4.0));
+    if (stage === lastWarpStage) return;
+    const prevStage = lastWarpStage;
+    lastWarpStage = stage;
+    if (stage >= 0 && stage !== prevStage && p >= warpStart && p <= warpEnd + 0.025 && performance.now() > suppressWarpCardSfxUntil) {
+      spaceSound.playStepCard(stage);
+    }
+
+    warpNodes.forEach((node, i) => {
+      node.classList.toggle('is-current', i === stage);
+      node.classList.toggle('is-passed', i < stage);
+    });
+    warpMapCards.forEach((card, i) => {
+      const st = stage < 0 ? 'upcoming' : (i < stage ? 'passed' : i === stage ? 'current' : 'upcoming');
+      card.dataset.state = st;
+      const stLbl = card.querySelector('[data-status-txt]');
+      if (stLbl) stLbl.textContent = st === 'passed' ? 'ПРОЙДЕНО ✓' : st === 'current' ? 'В ПОЛЁТЕ' : 'ДАЛЕЕ';
+    });
+  }
+
+  // ========================================================================
+  // 9. FINALE: 5-WORLD 3D PLANET ORBIT (NO ISLAND — EARTH IS HOME! CLICK PLANET TO ENTER!)
+  // ========================================================================
+  const HORIZON_WORLDS = [
+    {
+      id: 'earth',
+      name: 'Главная · Земля',
+      desc: 'Старт маршрута: лендинги от 8 000 ₽ на чистом коде за 1-2 дня, загрузка 0.4 сек и передача без моего бренда.',
+      jump: 0.00,
+      thumb: 'media/worlds/earth.webp'
+    },
+    {
+      id: 'mars',
+      name: 'White-label / NDA',
+      desc: 'Клиент ваш, маржа ваша, код мой. Ноль моих контактов на сайте, нейтральные превью-ссылки и живой результат в первый день.',
+      jump: 0.362,
+      thumb: 'media/worlds/mars.webp'
+    },
+    {
+      id: 'sun',
+      name: 'Примеры работ',
+      desc: 'Реальные сайты на живом трафике: многостраничная клиника «Доктор Лопатин» с 3D героем и премиум-студия BrendAuto.',
+      jump: 0.440,
+      thumb: 'media/worlds/sun.webp'
+    },
+    {
+      id: 'blackhole',
+      name: 'Прайс и маржа',
+      desc: 'Фиксированный опт для партнёров: 8 000 ₽ лендинг, 16 000 ₽ многостраничник с виджетами, от 20 000 ₽ 3D кино-сайт.',
+      jump: 0.538,
+      thumb: 'media/worlds/blackhole.webp'
+    },
+    {
+      id: 'asteroid',
+      name: 'Кто я и для кого',
+      desc: 'Тихий технический продакшн без посредников для директологов, специалистов по Яндекс Картам и диджитал-агентств.',
+      jump: 0.282,
+      thumb: 'media/worlds/asteroid.webp'
+    }
+  ];
+
+  let hzIndex = 0;
+  let hzSwapTimer = 0;
+  const horizonCopy = document.getElementById('horizonCopy');
+  const hzWorldTabs = document.getElementById('hzWorldTabs');
+  const horizonRuler = document.getElementById('horizonRuler');
+  const hzHoverCue = document.getElementById('hzHoverCue');
+  const hzHoverCueLabel = document.getElementById('hzHoverCueLabel');
+  const hzTicks = [];
+
+  if (horizonRuler) {
+    for (let i = 0; i < 31; i++) {
+      const t = document.createElement('span');
+      t.className = 'ruler-tick' + (i % 6 === 0 ? ' is-major' : '');
+      horizonRuler.appendChild(t);
+      hzTicks.push(t);
+    }
+    let hzDrag = false;
+    const pick = (e) => {
+      const r = horizonRuler.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+      const nextIdx = Math.round(ratio * (HORIZON_WORLDS.length - 1));
+      if (nextIdx !== hzIndex) selectHorizonWorld(nextIdx);
+      highlightRuler(hzTicks, ratio);
+    };
+    horizonRuler.addEventListener('pointerdown', (e) => { hzDrag = true; horizonRuler.setPointerCapture(e.pointerId); pick(e); });
+    horizonRuler.addEventListener('pointermove', (e) => { if (hzDrag) pick(e); });
+    horizonRuler.addEventListener('pointerup', () => { hzDrag = false; });
+  }
+
+  if (hzWorldTabs) {
+    hzWorldTabs.innerHTML = HORIZON_WORLDS.map((w, i) => `
+      <button type="button" class="hz-tab ${i === 0 ? 'is-active' : ''}" data-hzi="${i}">
+        <img src="${w.thumb}" alt="" />
+        <span>${w.name}</span>
+      </button>
+    `).join('');
+    hzWorldTabs.querySelectorAll('.hz-tab').forEach(btn => {
+      btn.addEventListener('click', () => selectHorizonWorld(parseInt(btn.dataset.hzi, 10)));
+    });
+  }
+
+  function updateHorizonCopy(idx, instant = false) {
+    const w = HORIZON_WORLDS[idx];
+    const prevW = HORIZON_WORLDS[(idx - 1 + HORIZON_WORLDS.length) % HORIZON_WORLDS.length];
+    const nextW = HORIZON_WORLDS[(idx + 1) % HORIZON_WORLDS.length];
+
+    const applyText = () => {
+      const dEl = document.getElementById('hzDesc');
+      if (dEl) dEl.textContent = w.desc;
+
+      const pName = document.getElementById('hzPrevName');
+      const nName = document.getElementById('hzNextName');
+      if (pName) pName.textContent = prevW.name;
+      if (nName) nName.textContent = nextW.name;
+
+      if (hzWorldTabs) {
+        hzWorldTabs.querySelectorAll('.hz-tab').forEach((b, i) => b.classList.toggle('is-active', i === idx));
+      }
+      highlightRuler(hzTicks, idx / Math.max(1, HORIZON_WORLDS.length - 1));
+    };
+
+    clearTimeout(hzSwapTimer);
+    if (instant || !horizonCopy) {
+      applyText();
+      if (horizonCopy) horizonCopy.classList.remove('is-swapping');
+    } else {
+      horizonCopy.classList.add('is-swapping');
+      hzSwapTimer = setTimeout(() => {
+        applyText();
+        horizonCopy.classList.remove('is-swapping');
+      }, 210);
+    }
+  }
+
+  function selectHorizonWorld(idx) {
+    const prevIdx = hzIndex;
+    const total = HORIZON_WORLDS.length;
+    hzIndex = ((idx % total) + total) % total;
+    if (horizonEngine) horizonEngine.setWorld(hzIndex, isWhiteLabel);
+    updateHorizonCopy(hzIndex, false);
+    if (hzIndex !== prevIdx && horizonFinale.classList.contains('is-open')) {
+      let dir = hzIndex - prevIdx;
+      if (dir > total / 2) dir -= total;
+      if (dir < -total / 2) dir += total;
+      spaceSound.playPlanetSwitch(dir >= 0 ? 1 : -1);
+    }
+  }
+
+  function enterHorizonWorld(idx) {
+    const safeIdx = ((idx % HORIZON_WORLDS.length) + HORIZON_WORLDS.length) % HORIZON_WORLDS.length;
+    const w = HORIZON_WORLDS[safeIdx];
+    if (hzHoverCue) hzHoverCue.classList.remove('is-visible');
+    horizonFinale.classList.remove('is-hovering-center');
+    if (livingFX && livingFX.setCursorMode) livingFX.setCursorMode('default');
+    spaceSound.playPlanetDive();
+    jumpToProgress(w.jump, true);
+  }
+
+  function initHorizon3D() {
+    if (horizonEngine || !horizonCanvas) return;
+    try {
+      horizonEngine = createCosmicHorizon(horizonCanvas, {
+        onSelectWorld: (idx) => selectHorizonWorld(idx),
+        onEnterWorld: (idx) => enterHorizonWorld(idx),
+        onHoverSide: (dir) => livingFX && livingFX.setCursorMode && livingFX.setCursorMode(dir !== 0 ? 'pointer' : 'default'),
+        onHoverWorld: (info) => {
+          if (!info || !horizonFinale.classList.contains('is-open')) {
+            if (hzHoverCue) hzHoverCue.classList.remove('is-visible', 'is-center');
+            horizonFinale.classList.remove('is-hovering-center');
+            if (livingFX && livingFX.setCursorMode) livingFX.setCursorMode('default');
+            return;
+          }
+          const w = HORIZON_WORLDS[info.index] || HORIZON_WORLDS[0];
+          horizonFinale.classList.toggle('is-hovering-center', Boolean(info.isCenter));
+          if (livingFX && livingFX.setCursorMode) livingFX.setCursorMode('pointer');
+          if (hzHoverCue) {
+            hzHoverCue.classList.add('is-visible');
+            hzHoverCue.classList.toggle('is-center', Boolean(info.isCenter));
+            if (hzHoverCueLabel) {
+              hzHoverCueLabel.textContent = info.isCenter
+                ? `КЛИК · ${w.name.toUpperCase()} ↗`
+                : `ВЫБРАТЬ · ${w.name.toUpperCase()}`;
+            }
+            const cx = Math.max(110, Math.min(vw - 140, (info.clientX || vw * 0.5) + 22));
+            const cy = Math.max(70, Math.min(vh - 90, (info.clientY || vh * 0.5) - 34));
+            hzHoverCue.style.transform = `translate3d(${cx.toFixed(0)}px, ${cy.toFixed(0)}px, 0) scale(1)`;
+          }
+        }
+      });
+      horizonEngine.setWhiteLabel(isWhiteLabel);
+      horizonEngine.setWorld(hzIndex, isWhiteLabel);
+    } catch (err) {
+      console.error('Three.js Cosmic Horizon init error:', err);
+    }
+  }
+
+  const hzPrevBtn = document.getElementById('hzPrevBtn');
+  const hzNextBtn = document.getElementById('hzNextBtn');
+  const hzDownOrb = document.getElementById('hzDownOrb');
+  const hzRestartBtn = document.getElementById('hzRestartBtn');
+
+  if (hzPrevBtn) hzPrevBtn.addEventListener('click', () => selectHorizonWorld(hzIndex - 1));
+  if (hzNextBtn) hzNextBtn.addEventListener('click', () => selectHorizonWorld(hzIndex + 1));
+  if (hzDownOrb) hzDownOrb.addEventListener('click', () => enterHorizonWorld(hzIndex));
+  if (hzRestartBtn) hzRestartBtn.addEventListener('click', () => jumpToProgress(0, true));
+
+  // Mobile touch-swipe on 3D Planet Horizon Finale: swipe left/right to rotate planets, swipe down to return to Sprout!
+  if (horizonFinale) {
+    let hzSwipeX = 0, hzSwipeY = 0, hzSwipeActive = false;
+    horizonFinale.addEventListener('touchstart', (e) => {
+      if (!horizonFinale.classList.contains('is-open') || e.touches.length !== 1) return;
+      if (e.target.closest('.horizon-world-tabs, .tick-ruler, button, a')) return;
+      hzSwipeX = e.touches[0].clientX;
+      hzSwipeY = e.touches[0].clientY;
+      hzSwipeActive = true;
+    }, { passive: true });
+    horizonFinale.addEventListener('touchend', (e) => {
+      if (!hzSwipeActive || e.changedTouches.length !== 1) return;
+      hzSwipeActive = false;
+      const dx = e.changedTouches[0].clientX - hzSwipeX;
+      const dy = e.changedTouches[0].clientY - hzSwipeY;
+      if (Math.abs(dx) > 36 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        selectHorizonWorld(hzIndex + (dx < 0 ? 1 : -1));
+      } else if (dy > 76 && dy > Math.abs(dx) * 1.4) {
+        jumpToProgress(0.915, true);
+      }
+    }, { passive: true });
+    const hzHintEl = document.getElementById('hzPlanetHint');
+    const syncHzHint = () => {
+      if (!hzHintEl) return;
+      const isMob = window.innerWidth <= 768 || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+      hzHintEl.textContent = isMob
+        ? 'Свайпните или нажмите на планету, чтобы перейти в сцену'
+        : 'Наведите и кликните по планете, чтобы перейти в сцену';
+    };
+    syncHzHint();
+    window.addEventListener('resize', syncHzHint, { passive: true });
+  }
+
+  // Speed/glide sound feedback when dragging or sweeping across 3D planets on the Horizon Finale
+  if (horizonCanvas) {
+    let hzLastX = 0;
+    let hzLastTs = 0;
+    horizonCanvas.addEventListener('pointermove', (e) => {
+      if (!horizonFinale.classList.contains('is-open')) return;
+      const now = performance.now();
+      if (hzLastTs > 0 && (e.buttons & 1 || e.pointerType === 'touch')) {
+        const dtMs = Math.max(8, now - hzLastTs);
+        const pxSpeed = Math.abs(e.clientX - hzLastX) / dtMs;
+        if (pxSpeed > 0.12) spaceSound.pulseOrbitMotion(Math.min(1.25, pxSpeed * 0.65));
+      }
+      hzLastX = e.clientX;
+      hzLastTs = now;
+    }, { passive: true });
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if (!horizonFinale.classList.contains('is-open')) return;
+    if (e.key === 'ArrowLeft') { e.preventDefault(); selectHorizonWorld(hzIndex - 1); }
+    if (e.key === 'ArrowRight') { e.preventDefault(); selectHorizonWorld(hzIndex + 1); }
+    if (e.key === 'Enter') { e.preventDefault(); enterHorizonWorld(hzIndex); }
+  });
+
+  // ========================================================================
+  // 10. MASTER 60FPS ANIMATION LOOP
+  // ========================================================================
+  let lastT = performance.now();
+  let cinemaLastVidTime = -1;
+  let cinemaStallSec = 0;
+
+  function tick(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastT) / 1000));
+    lastT = now;
+    const nowSec = now * 0.001;
+
+    smoothMX += (mouseNormX - smoothMX) * Math.min(1, dt * 6);
+    smoothMY += (mouseNormY - smoothMY) * Math.min(1, dt * 6);
+    heroHoverLevel += ((heroWordHovered ? 1 : 0) - heroHoverLevel) * Math.min(1, dt * 5.8);
+
+    // Step iPhone-Timer Radial Dial physics smoothly at 60fps
+    updateDialPhysics(dt);
+
+    // Rolling odometer animation for profit digits
+    if (Math.abs(targetProfit - displayProfit) > 12) {
+      displayProfit += (targetProfit - displayProfit) * Math.min(1, dt * 11);
+      if (profitVal) profitVal.textContent = '+' + fmtRub(displayProfit);
+    } else if (displayProfit !== targetProfit) {
+      displayProfit = targetProfit;
+      if (profitVal) profitVal.textContent = '+' + fmtRub(displayProfit);
+    }
+
+    if (cinemaMode) {
+      // NEVER read video.currentTime back into smoothProgress while awaiting target seek + first decoded frame!
+      if (!cinemaAwaitingSync && cinemaVideo.duration > 0 && !cinemaVideo.seeking) {
+        const vidT = cinemaVideo.currentTime;
+        smoothProgress = videoTimeToP(vidT);
+        targetProgress = smoothProgress;
+        const maxS = getMaxScroll();
+        virtualScrollY = pToCinemaFrac(smoothProgress) * maxS;
+        currentScrollY = virtualScrollY;
+
+        // Cinema playback stall-recovery watchdog (prevents Chromium buffer/compositor stalls!)
+        if (!cinemaVideo.ended) {
+          if (Math.abs(vidT - cinemaLastVidTime) < 0.005) {
+            cinemaStallSec += dt;
+            if (cinemaStallSec > 1.15) {
+              if (cinemaVideo.paused) {
+                cinemaVideo.play().catch(() => { cinemaVideo.muted = true; cinemaVideo.play().catch(() => {}); });
+              } else if (cinemaVideo.readyState < 3 && cinemaStallSec > 2.2) {
+                try { cinemaVideo.currentTime = Math.min(cinemaVideo.duration - 0.15, vidT + 0.05); } catch (_) {}
+                cinemaVideo.play().catch(() => {});
+                cinemaStallSec = 0;
+              } else {
+                cinemaVideo.play().catch(() => {});
+              }
+              if (cinemaStallSec > 2.6) cinemaStallSec = 0;
+            }
+          } else {
+            cinemaLastVidTime = vidT;
+            cinemaStallSec = 0;
+          }
+        }
+      }
+      updateBhTimelineCues(smoothProgress);
+
+      const inBhZone = smoothProgress >= 0.515 && smoothProgress <= 0.635;
+      if (!inBhZone) {
+        bhTargetZoom = 1.0;
+        bhTremorTarget = 0;
+        bhEdgeBreakTarget = 0;
+      }
+
+      if (bhFxElapsed < bhFxDur) bhFxElapsed += dt;
+      bhCurZoom += (bhTargetZoom - bhCurZoom) * Math.min(1, dt * 8.5);
+      bhTremorCur += (bhTremorTarget - bhTremorCur) * Math.min(1, dt * 6.5);
+      bhEdgeBreakCur += (bhEdgeBreakTarget - bhEdgeBreakCur) * Math.min(1, dt * 7.5);
+
+      // ONLY use the 2D canvas overlay during the brief 0.50s digital glitch cut or Act 4 perimeter edge-break!
+      // Impact Zoom & Gravity Tremor run directly on the GPU-composited <video> transform (0.05ms, ZERO drawImage(video) lag!)
+      const needCinemaCanvasGlitch =
+        (bhFxElapsed < bhFxDur && bhFxType === 'glitch') ||
+        bhEdgeBreakCur > 0.025;
+
+      if (needCinemaCanvasGlitch) {
+        bhCanvasOverlayOnCinema = true;
+        videoCanvas.classList.add('is-glitching');
+        drawFrameForProgress(smoothProgress, bhCurZoom, nowSec);
+      } else {
+        if (bhCanvasOverlayOnCinema) {
+          bhCanvasOverlayOnCinema = false;
+          videoCanvas.classList.remove('is-glitching');
+        }
+        // Native 60fps GPU hardware transform on <video> for Impact Zoom + Gravity Tremor (ZERO canvas copies!)
+        let vidExtraZoom = 0;
+        let vidShakeX = 0;
+        let vidShakeY = 0;
+        let vidRoll = 0;
+        if (bhFxElapsed < bhFxDur && bhFxType !== 'none' && bhFxType !== 'glitch') {
+          const u = Math.max(0, Math.min(1, bhFxElapsed / bhFxDur));
+          const decay = Math.exp(-u * 6.8);
+          if (bhFxType === 'impact_zoom') {
+            vidExtraZoom = u < 0.22
+              ? Math.pow(u / 0.22, 0.42) * 0.085
+              : Math.pow(1 - (u - 0.22) / 0.78, 1.8) * 0.085;
+            vidShakeX = Math.sin(u * 42) * 3.0 * decay;
+            vidShakeY = Math.cos(u * 38) * 3.4 * decay;
+          } else {
+            const mult = bhFxType === 'impact_overload' ? 1.25 : 1.0;
+            vidExtraZoom = Math.sin(u * Math.PI) * 0.018 * decay * mult;
+            vidShakeX = Math.sin(u * 48) * 3.8 * decay * mult;
+            vidShakeY = Math.cos(u * 44) * 4.2 * decay * mult;
+          }
+        }
+        if (bhTremorCur > 0.015) {
+          const amp = bhTremorCur <= 1.05 ? bhTremorCur * 1.35 : 1.35 + (bhTremorCur - 1.0) * 1.25;
+          vidShakeX += (Math.sin(nowSec * 22.0) * 0.55 + Math.sin(nowSec * 37.5) * 0.30 + Math.cos(nowSec * 53.0) * 0.15) * amp;
+          vidShakeY += (Math.cos(nowSec * 25.4) * 0.55 + Math.sin(nowSec * 41.2) * 0.30 + Math.sin(nowSec * 58.6) * 0.15) * amp;
+          if (bhTremorCur > 1.05) {
+            vidRoll = (Math.sin(nowSec * 16.5) * 0.65 + Math.cos(nowSec * 31.0) * 0.35) * 0.12 * (bhTremorCur - 1.0);
+          }
+        }
+        const totalScale = 1.035 * (bhCurZoom + vidExtraZoom);
+        if (Math.abs(totalScale - 1.035) > 0.0005 || Math.abs(vidShakeX) > 0.05 || Math.abs(vidShakeY) > 0.05) {
+          cinemaVideo.style.transform = `translate3d(${vidShakeX.toFixed(1)}px, ${vidShakeY.toFixed(1)}px, 0) scale(${totalScale.toFixed(4)}) rotate(${vidRoll.toFixed(3)}deg)`;
+        } else if (cinemaVideo.style.transform !== 'translate3d(0px, 0px, 0px) scale(1.035)') {
+          cinemaVideo.style.transform = 'translate3d(0px, 0px, 0px) scale(1.035)';
+        }
+      }
+    } else if (vw > 768 && !horizonFinale.classList.contains('is-open')) {
+      videoCanvas.classList.remove('is-glitching');
+      const maxS = getMaxScroll();
+
+      // Pure Apple / Lenis-Grade Damped Inertial Scrubbing (100% user-owned: stops cleanly where you stop!)
+      const diff = virtualScrollY - currentScrollY;
+      if (Math.abs(diff) > 0.35) {
+        currentScrollY += diff * (1 - Math.exp(-dt * 7.8));
+        setNativeScroll(currentScrollY);
+      } else {
+        currentScrollY = virtualScrollY;
+      }
+      targetProgress = cinemaFracToP(Math.max(0, Math.min(1, currentScrollY / maxS)));
+      smoothProgress += (targetProgress - smoothProgress) * (1 - Math.exp(-dt * 12.5));
+      if (Math.abs(targetProgress - smoothProgress) < 0.0001) {
+        if (smoothProgress !== targetProgress) scheduleHiddenVideoPreSeek(targetProgress);
+        smoothProgress = targetProgress;
+      }
+    } else if (vw <= 768) {
+      videoCanvas.classList.remove('is-glitching');
+      targetProgress = cinemaFracToP(Math.max(0, Math.min(1, window.scrollY / getMaxScroll())));
+      smoothProgress += (targetProgress - smoothProgress) * Math.min(1, dt * 10);
+    }
+
+    if (!cinemaMode) {
+      updateBhTimelineCues(smoothProgress);
+
+      const inBhScene =
+        smoothProgress >= 0.515 &&
+        smoothProgress <= 0.635 &&
+        !horizonFinale.classList.contains('is-open');
+
+      const activelyScrolling = (performance.now() - lastWheelTs) < 160 && Math.abs(virtualScrollY - currentScrollY) > 6;
+
+      // Cleanly release drum stage override & fade FX to calm when user scrolls main page past Chapter 05!
+      if (!inBhScene || activelyScrolling) {
+        bhShotActive = false;
+        if (!inBhScene && monolithSheetExpanded) setMonolithSheetExpanded(false, false);
+        if (!inBhScene || activelyScrolling) {
+          bhTargetZoom = 1.0;
+          bhTremorTarget = 0;
+          bhEdgeBreakTarget = 0;
+        }
+      }
+
+      if (bhFxElapsed < bhFxDur) bhFxElapsed += dt;
+      bhCurZoom += (bhTargetZoom - bhCurZoom) * Math.min(1, dt * 8.5);
+      bhTremorCur += (bhTremorTarget - bhTremorCur) * Math.min(1, dt * 6.5);
+      bhEdgeBreakCur += (bhEdgeBreakTarget - bhEdgeBreakCur) * Math.min(1, dt * 7.5);
+
+      if (bhShotActive) {
+        if (bhFxElapsed >= bhFxDur && bhShotP < bhShotEnd) {
+          const rem = bhShotEnd - bhShotP;
+          bhShotP = Math.min(bhShotEnd, bhShotP + Math.max(0.0012, rem * 0.45) * dt);
+        }
+        drawFrameForProgress(bhShotP, bhCurZoom, nowSec);
+      } else {
+        drawFrameForProgress(Math.max(0, Math.min(0.999, smoothProgress)), bhCurZoom, nowSec);
+      }
+    }
+    updateThemeAndHud(smoothProgress);
+    updateScenes(smoothProgress, nowSec, dt);
+    updateQuantumRestoreAnim(dt);
+
+    if (livingFX && livingFX.renderFX) livingFX.renderFX(dt, nowSec);
+    const horizonOpenNow = horizonFinale.classList.contains('is-open');
+    spaceSound.updateMix(smoothProgress, horizonOpenNow, hzIndex, cinemaMode, bhStage);
+
+    // Floating translucent Start pill: appears ONLY when standing still on any stage (hides on scroll/cinema/3D Horizon!)
+    if (prevPillProgress >= 0 && Math.abs(smoothProgress - prevPillProgress) > 0.00018) {
+      lastMotionTs = now;
+    }
+    if (Math.abs(virtualScrollY - currentScrollY) > 1.8 || (now - lastWheelTs) < 220) {
+      lastMotionTs = now;
+    }
+    prevPillProgress = smoothProgress;
+    if (floatingStartPill) {
+      const showStartPill =
+        !cinemaMode &&
+        !horizonOpenNow &&
+        !isHudHidden &&
+        smoothProgress < 0.962 &&
+        (now - lastMotionTs) >= 440;
+      floatingStartPill.classList.toggle('is-visible', showStartPill);
+    }
+
+    if ((horizonOpenNow || smoothProgress >= 0.972) && horizonEngine) {
+      horizonEngine.render(dt, nowSec, smoothMX, smoothMY);
+    }
+
+    requestAnimationFrame(tick);
+  }
+
+  // Pre-warm Three.js 3D Planet Finale STRICTLY during paused idle (NEVER while Кино 60fps is playing on Главная!)
+  function scheduleHorizonPrewarm() {
+    const runPrewarm = () => {
+      if (horizonEngine || !horizonCanvas) return;
+      // CRITICAL: NEVER compile 8 WebGL shaders + paint 15 giant 2400x640 blur canvases while user is playing cinema or scrolling!
+      const scrollingNow = (performance.now() - lastWheelTs) < 500;
+      if (cinemaMode || scrollingNow) {
+        setTimeout(scheduleHorizonPrewarm, 2600);
+        return;
+      }
+      initHorizon3D();
+      if (horizonEngine && horizonEngine.render) {
+        // Render 1 single hidden warmup frame so all 8 GLSL shaders & 4K/8K textures are already compiled in VRAM!
+        horizonEngine.render(0.016, 0, 0, 0);
+        if (window.__cinemaPerf) window.__cinemaPerf.horizonPrewarmed = true;
+      }
+    };
+    if (typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(runPrewarm, { timeout: 3000 });
+    } else {
+      setTimeout(runPrewarm, 2000);
+    }
+  }
+  setTimeout(scheduleHorizonPrewarm, 4500);
+
+  // Boot cleanly
+  resizeAll();
+  updateNavSlider();
+  updateHorizonCopy(0, true);
+  requestAnimationFrame(tick);
+})();
