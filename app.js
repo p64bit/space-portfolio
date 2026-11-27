@@ -373,10 +373,60 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   // 2. CANVAS RESIZE + 32FPS OPTICAL-FLOW WEBP SUB-FRAME BLENDER (ZERO SEEK SNAPS!)
   // ========================================================================
   const frames = new Array(TOTAL_FRAMES);
+  const frameRequested = new Uint8Array(TOTAL_FRAMES);
   let loadedCount = 0;
   let maxFramesReady = TOTAL_FRAMES;
   let lastRenderKey = '';
   let programmaticScrollUntil = 0;
+
+  // Dual-Clock Hybrid Cinema State (100% immune to iOS Safari seek resets & 00:00 flash!)
+  let cinemaVirtualTime = 0;
+  let cinemaVideoSynced = false;
+  let cinemaLockPrevVidT = -1;
+  let cinemaLastReseekTs = 0;
+  let cinemaSeekIssuedTs = 0;
+  let cinemaLastPlayNudgeTs = 0;
+  let cinemaReseekAttempts = 0;
+  let cinemaDesyncRecoveries = 0;
+  let lastEnsureFrameIdx = -999;
+
+  function requestFrameIdx(idx, highPriority = false) {
+    if (idx < 0 || idx >= TOTAL_FRAMES || frameRequested[idx]) return false;
+    frameRequested[idx] = 1;
+    const img = new Image();
+    img.decoding = 'async';
+    if (highPriority && 'fetchPriority' in img) {
+      try { img.fetchPriority = 'high'; } catch (_) {}
+    }
+    img.onload = () => {
+      frames[idx] = img;
+      loadedCount++;
+      if (idx === 0 || highPriority) {
+        lastRenderKey = '';
+        if (!cinemaMode || !cinemaVideoSynced) {
+          drawFrameForProgress(smoothProgress, bhCurZoom, performance.now() * 0.001);
+        }
+      }
+    };
+    img.onerror = () => {
+      if (idx < maxFramesReady) maxFramesReady = idx;
+      loadedCount++;
+    };
+    img.src = FRAME_URL(idx + 1);
+    return true;
+  }
+
+  function ensureFramesAroundP(p) {
+    const idx = Math.max(0, Math.min(TOTAL_FRAMES - 1, Math.round(p * (TOTAL_FRAMES - 1))));
+    if (Math.abs(idx - lastEnsureFrameIdx) < 1 && frames[idx]) return;
+    lastEnsureFrameIdx = idx;
+    requestFrameIdx(idx, true);
+    requestFrameIdx(idx + 1, true);
+    requestFrameIdx(idx + 2, false);
+    requestFrameIdx(idx + 4, false);
+    requestFrameIdx(idx + 7, false);
+    requestFrameIdx(idx - 1, false);
+  }
 
   // Offscreen GPU buffer for Black Hole 5-Act Cinematic FX (Glitch / Impact Zoom / Tremor / Edge Break)
   const glitchCanvas = document.createElement('canvas');
@@ -406,7 +456,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   let cinemaPendingSeek = -1;
 
   function setNativeScroll(y) {
-    programmaticScrollUntil = performance.now() + 90;
+    programmaticScrollUntil = performance.now() + 180;
     window.scrollTo(0, y);
   }
 
@@ -621,7 +671,12 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     // If user manually clicked/swiped a service during Кино 60fps, seek IMMEDIATELY at glitch onset (u >= 0.04) so buffer is ready before peak!
     if (cinemaMode && cinemaPendingSeek >= 0 && (!fxActive || u >= 0.04 || bhFxType !== 'glitch')) {
       const dur = getActiveCinemaDur();
-      cinemaVideo.currentTime = Math.max(0, Math.min(dur - 0.2, cinemaPendingSeek));
+      const tgt = Math.max(0, Math.min(dur - 0.2, cinemaPendingSeek));
+      cinemaVirtualTime = tgt;
+      cinemaVideoSynced = false;
+      cinemaLockPrevVidT = -1;
+      document.body.classList.remove('is-cinema-ready');
+      try { cinemaVideo.currentTime = tgt; } catch (_) {}
       cinemaPendingSeek = -1;
     }
 
@@ -650,7 +705,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
         glitchCanvas.width = cw;
         glitchCanvas.height = ch;
       }
-      const videoOnTarget = cinemaMode && cinemaPendingSeek < 0 && !cinemaVideo.seeking && (bhStage !== 1 || p >= 0.5636);
+      const videoOnTarget = cinemaMode && cinemaVideoSynced && cinemaPendingSeek < 0 && !cinemaVideo.seeking && (bhStage !== 1 || p >= 0.5636);
       const drewBase = (u >= 0.38 && videoOnTarget)
         ? (drawLiveVideoToCtx(glitchCtx, cw, ch, punchZoom) || drawBlendedWebp(glitchCtx, sampleP, cw, ch, punchZoom))
         : drawBlendedWebp(glitchCtx, sampleP, cw, ch, punchZoom);
@@ -773,7 +828,8 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       glitchCanvas.height = ch;
     }
     // Photorealistic 60 FPS GPU WebGL Dual-Phase Flow-Map Advection across ALL 10 living objects (zero static freeze!)
-    const drewBase = cinemaMode
+    // CRITICAL: NEVER draw <video> onto canvas unless cinemaVideoSynced is verified (prevents 00:00 Hero waterfall flash!)
+    const drewBase = (cinemaMode && cinemaVideoSynced)
       ? (drawLiveVideoToCtx(glitchCtx, cw, ch, finalZoom) || drawBlendedWebp(glitchCtx, p, cw, ch, finalZoom))
       : inLivingScene
         ? drawLivingSceneFlow(glitchCtx, p, cw, ch, finalZoom, nowSec)
@@ -838,7 +894,13 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
 
   function loadNextFrame() {
     if (cinemaMode || queuePos >= loadQueue.length) return;
-    const idx = loadQueue[queuePos++];
+    let idx = -1;
+    while (queuePos < loadQueue.length) {
+      const cand = loadQueue[queuePos++];
+      if (!frameRequested[cand]) { idx = cand; break; }
+    }
+    if (idx < 0) return;
+    frameRequested[idx] = 1;
     webpActiveWorkers++;
     const img = new Image();
     img.decoding = 'async';
@@ -1089,8 +1151,31 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     }
   }, { passive: true });
 
-  window.addEventListener('touchmove', () => {
-    if (!horizonFinale.classList.contains('is-open')) markUserMotion();
+  let cinemaTouchStartY = 0;
+  let cinemaTouchActive = false;
+  window.addEventListener('touchstart', (e) => {
+    if (cinemaMode && e.touches.length === 1 && !horizonFinale.classList.contains('is-open')) {
+      if (e.target && e.target.closest && e.target.closest('button, a, input, .rico-dial, .tick-ruler, .chroma-cards, .mob-sheet-bar')) {
+        cinemaTouchActive = false;
+        return;
+      }
+      cinemaTouchStartY = e.touches[0].clientY;
+      cinemaTouchActive = true;
+    } else {
+      cinemaTouchActive = false;
+    }
+  }, { passive: true });
+
+  window.addEventListener('touchmove', (e) => {
+    if (!horizonFinale.classList.contains('is-open')) {
+      markUserMotion();
+      if (cinemaMode && cinemaTouchActive && e.touches.length === 1) {
+        if (Math.abs(e.touches[0].clientY - cinemaTouchStartY) > 18) {
+          cinemaTouchActive = false;
+          setCinemaMode(false);
+        }
+      }
+    }
   }, { passive: true });
 
   window.addEventListener('pointermove', (e) => {
@@ -1165,110 +1250,35 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   window.addEventListener('keydown', onFirstUserSoundGesture, { capture: true, passive: true });
   window.addEventListener('wheel', onFirstUserSoundGesture, { capture: true, passive: true });
 
-  let cinemaAwaitingSync = false;
   let cinemaSyncToken = 0;
   let cinemaPreSeekTimer = null;
 
-  // Silently pre-seek the hidden paused <video> to the current chapter in RAM while user rests on any scene
-  // so clicking "Кино 60fps" from Asteroid / Mars / Sun / Price starts in 0ms on the EXACT target frame!
+  // Silently pre-seek the hidden paused <video> to the current chapter while user rests on any scene
+  // so clicking "Кино 60fps" or "Старт" from Asteroid / Mars / Sun / Price locks on almost instantaneously!
   function scheduleHiddenVideoPreSeek(p) {
     if (cinemaMode || !cinemaVideo || cinemaVideo.readyState < 1) return;
     clearTimeout(cinemaPreSeekTimer);
     cinemaPreSeekTimer = setTimeout(() => {
       if (cinemaMode || !cinemaVideo || cinemaVideo.readyState < 1 || cinemaVideo.seeking) return;
       const targetT = Math.max(0, Math.min(getActiveCinemaDur() - 0.15, pToVideoTime(p)));
-      if (Math.abs(cinemaVideo.currentTime - targetT) > 0.22) {
+      if (Math.abs(cinemaVideo.currentTime - targetT) > 0.25) {
         try { cinemaVideo.currentTime = targetT; } catch (_) {}
       }
-    }, 180);
-  }
-
-  function revealCinemaWhenFrameSynced(desiredTime, token) {
-    if (!cinemaMode || token !== cinemaSyncToken) return;
-    const finishReveal = () => {
-      if (!cinemaMode || token !== cinemaSyncToken) return;
-      cinemaAwaitingSync = false;
-      cinemaLastVidTime = cinemaVideo.currentTime;
-      cinemaStallSec = 0;
-      document.body.classList.add('is-cinema-ready');
-    };
-
-    const waitPresentedFrame = () => {
-      if (!cinemaMode || token !== cinemaSyncToken) return;
-      let settled = false;
-      const safetyTimer = setTimeout(() => {
-        if (!settled) { settled = true; finishReveal(); }
-      }, 420);
-      const done = () => {
-        if (!settled) { settled = true; clearTimeout(safetyTimer); finishReveal(); }
-      };
-
-      if (typeof cinemaVideo.requestVideoFrameCallback === 'function') {
-        // On Hero cold-start (desiredTime < 0.2s), wait 2 consecutive GPU-presented frames so hardware decoder spin-up is 100% hidden!
-        let framesNeeded = desiredTime < 0.2 ? 2 : 1;
-        const onFrame = (_now, meta) => {
-          if (!cinemaMode || token !== cinemaSyncToken || settled) return;
-          // Ensure the GPU-presented video frame is actually at desiredTime (never a stale frame from 00:00!)
-          if (meta && Number.isFinite(meta.mediaTime) && Math.abs(meta.mediaTime - desiredTime) > 1.0 && cinemaVideo.seeking) {
-            cinemaVideo.requestVideoFrameCallback(onFrame);
-            return;
-          }
-          framesNeeded--;
-          if (framesNeeded > 0) {
-            cinemaVideo.requestVideoFrameCallback(onFrame);
-            return;
-          }
-          done();
-        };
-        cinemaVideo.requestVideoFrameCallback(onFrame);
-      } else {
-        requestAnimationFrame(() => requestAnimationFrame(done));
-      }
-    };
-
-    const beginPlayAfterSeek = () => {
-      if (!cinemaMode || token !== cinemaSyncToken) return;
-      const pPlay = cinemaVideo.play();
-      if (pPlay && typeof pPlay.then === 'function') {
-        pPlay.then(waitPresentedFrame).catch(() => {
-          cinemaVideo.muted = true;
-          cinemaVideo.play().then(waitPresentedFrame).catch(finishReveal);
-        });
-      } else {
-        waitPresentedFrame();
-      }
-    };
-
-    const distToTarget = Math.abs(cinemaVideo.currentTime - desiredTime);
-
-    // Case 1: Hidden pre-seek ALREADY landed on desiredTime (setting currentTime = same value in Chromium is a no-op and NEVER fires 'seeked'!)
-    if (!cinemaVideo.seeking && distToTarget < 0.14) {
-      beginPlayAfterSeek();
-      return;
-    }
-
-    let seekHandled = false;
-    const onSeeked = () => {
-      if (seekHandled) return;
-      seekHandled = true;
-      cinemaVideo.removeEventListener('seeked', onSeeked);
-      beginPlayAfterSeek();
-    };
-    cinemaVideo.addEventListener('seeked', onSeeked);
-    setTimeout(onSeeked, 480); // Crisp safety fallback
-    // Case 2: If background pre-seek is NOT already heading to desiredTime, issue the seek now
-    if (!cinemaVideo.seeking || distToTarget >= 0.14) {
-      try { cinemaVideo.currentTime = desiredTime; } catch (_) { onSeeked(); }
-    }
+    }, 220);
   }
 
   function setCinemaMode(on) {
-    cinemaMode = on;
+    const next = Boolean(on);
+    cinemaMode = next;
     cinemaSyncToken++;
     const myToken = cinemaSyncToken;
     clearTimeout(cinemaPreSeekTimer);
     cinemaLastVidTime = -1;
     cinemaStallSec = 0;
+    cinemaLockPrevVidT = -1;
+    cinemaReseekAttempts = 0;
+    cinemaLastReseekTs = 0;
+    cinemaLastPlayNudgeTs = 0;
     document.body.classList.toggle('is-cinema', cinemaMode);
     if (typeof renderRicoDial === 'function') renderRicoDial();
     if (autopilotBtn) {
@@ -1279,51 +1289,75 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       if (lbl) lbl.textContent = cinemaMode ? 'Пауза 60fps' : 'Кино 60fps';
     }
     if (cinemaMode) {
-      // Keep videoCanvas visibly holding the EXACT current frame until <video> finishes seeking & paints the matching frame!
-      cinemaAwaitingSync = true;
+      // ALWAYS start with videoCanvas visibly driving the exact current frame until <video> proves lock-in!
+      cinemaVideoSynced = false;
       document.body.classList.remove('is-cinema-ready');
 
       if (smoothProgress > 0.96) {
         smoothProgress = 0; targetProgress = 0; virtualScrollY = 0; currentScrollY = 0; setNativeScroll(0);
       }
       const startP = smoothProgress;
+      cinemaVirtualTime = Math.max(0, Math.min(getActiveCinemaDur() - 0.15, pToVideoTime(startP)));
+      ensureFramesAroundP(startP);
 
-      // Attach preloaded 100%-in-RAM Blob URL ONLY if not already cleanly buffered at Hero start (avoids a 300ms .load() hitch on Play click!)
+      // Attach preloaded 100%-in-RAM Blob URL ONLY on desktop when already finished in RAM
       if (cinemaBlobUrl && !cinemaBlobAttached && (cinemaVideo.readyState < 3 || startP > 0.05)) {
         cinemaBlobAttached = true;
         cinemaVideo.src = cinemaBlobUrl;
         cinemaVideo.load();
         if (window.__cinemaPerf) window.__cinemaPerf.blobAttached = true;
       }
+
       cinemaVideo.playbackRate = 1.0;
       cinemaVideo.muted = true;
+      cinemaVideo.playsInline = true;
 
-      const kickSeekAndReveal = () => {
+      // CRITICAL FOR iOS SAFARI: call .play() SYNCHRONOUSLY inside user gesture so Safari blesses <video>!
+      try {
+        const pPlay = cinemaVideo.play();
+        if (pPlay && typeof pPlay.catch === 'function') {
+          pPlay.catch(() => {});
+        }
+      } catch (_) {}
+
+      const issueExactSeek = () => {
         if (!cinemaMode || myToken !== cinemaSyncToken) return;
-        const desiredTime = Math.max(0, Math.min(getActiveCinemaDur() - 0.15, pToVideoTime(startP)));
-        revealCinemaWhenFrameSynced(desiredTime, myToken);
+        const dur = getActiveCinemaDur();
+        const curT = cinemaVirtualTime;
+        const alreadyClose = Math.abs(cinemaVideo.currentTime - curT) <= 0.35;
+        // Lead slightly (+0.28s) when cold-seeking over network so Range RTT lands dead-on cinemaVirtualTime!
+        const targetT = Math.max(0, Math.min(dur - 0.15, alreadyClose ? curT : curT + 0.28));
+        cinemaLastReseekTs = performance.now();
+        cinemaSeekIssuedTs = cinemaLastReseekTs;
+        if (!alreadyClose) {
+          try { cinemaVideo.currentTime = targetT; } catch (_) {}
+        }
+        if (cinemaVideo.paused) {
+          try { cinemaVideo.play().catch(() => {}); } catch (_) {}
+        }
       };
 
       if (cinemaVideo.readyState >= 1) {
-        kickSeekAndReveal();
+        issueExactSeek();
       } else {
-        cinemaVideo.addEventListener('loadedmetadata', kickSeekAndReveal, { once: true });
-        cinemaVideo.load();
+        cinemaVideo.addEventListener('loadedmetadata', issueExactSeek, { once: true });
+        try { cinemaVideo.load(); } catch (_) {}
       }
     } else {
-      const wasAwaitingSync = cinemaAwaitingSync;
-      cinemaAwaitingSync = false;
+      cinemaVideoSynced = false;
       document.body.classList.remove('is-cinema-ready');
-      cinemaVideo.pause();
+      try { cinemaVideo.pause(); } catch (_) {}
       cinemaVideo.style.transform = 'translate3d(0, 0, 0) scale(1.035)';
       bhCanvasOverlayOnCinema = false;
       cinemaPendingSeek = -1;
       videoCanvas.classList.remove('is-glitching');
-      // Never overwrite smoothProgress with stale video time if user paused before seek completed!
-      const p = wasAwaitingSync ? smoothProgress : videoTimeToP(cinemaVideo.currentTime);
+      // ALWAYS anchor pause position to authoritative cinemaVirtualTime (NEVER a stale/zero video.currentTime!)
+      const p = videoTimeToP(cinemaVirtualTime);
       targetProgress = p; smoothProgress = p;
       virtualScrollY = pToCinemaFrac(p) * getMaxScroll(); currentScrollY = virtualScrollY;
       setNativeScroll(virtualScrollY);
+      ensureFramesAroundP(p);
+      scheduleHiddenVideoPreSeek(p);
       attachCinemaBlobIfIdle();
       resumeWebpPreloader();
     }
@@ -1438,7 +1472,12 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       }
     }, { passive: true });
   }
-  cinemaVideo.addEventListener('ended', () => { setCinemaMode(false); jumpToProgress(1.0, true); });
+  cinemaVideo.addEventListener('ended', () => {
+    if (cinemaMode && cinemaVirtualTime >= getActiveCinemaDur() - 3.0) {
+      setCinemaMode(false);
+      jumpToProgress(1.0, true);
+    }
+  });
 
   // ========================================================================
   // 5B. APPLE PRODUCT-PAGE MASKED FOCAL-BLUR TYPOGRAPHY + HERO SQUEEZE PHRASE
@@ -1547,14 +1586,16 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
 
     const scrollFrac = clamped <= 0.001 ? 0 : clamped >= 0.999 ? 1 : pToCinemaFrac(clamped);
     const dest = scrollFrac * getMaxScroll();
-    const useInstant = instant || horizonFinale.classList.contains('is-open') || clamped === 0 || clamped >= 0.99;
+    const useInstant = instant || vw <= 768 || horizonFinale.classList.contains('is-open') || clamped === 0 || clamped >= 0.99;
     virtualScrollY = dest;
     if (useInstant) {
       currentScrollY = dest;
       targetProgress = clamped;
       smoothProgress = clamped;
+      cinemaVirtualTime = pToVideoTime(clamped);
       setNativeScroll(dest);
     }
+    ensureFramesAroundP(clamped);
     // Pre-seek hidden paused <video> right after jumping to any chapter so hitting "Кино 60fps" starts in 0ms!
     scheduleHiddenVideoPreSeek(clamped);
   }
@@ -1947,11 +1988,19 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
 
     if (cinemaMode) {
       bhShotActive = false;
-      // On manual click/swipe in Cinema 60fps, immediately warp the 60fps video to that act's shot & keep playing!
+      // On manual click/swipe in Cinema 60fps, immediately warp BOTH virtual clock & <video> cleanly (zero desync!)
       if (!isTimelineCue) {
         const dur = getActiveCinemaDur();
         const targetT = Math.max(0, Math.min(dur - 0.25, pToVideoTime(item.shotStart)));
         cinemaPendingSeek = -1;
+        cinemaVirtualTime = targetT;
+        cinemaVideoSynced = false;
+        cinemaLockPrevVidT = -1;
+        cinemaReseekAttempts = 0;
+        cinemaLastReseekTs = performance.now();
+        cinemaSeekIssuedTs = cinemaLastReseekTs;
+        document.body.classList.remove('is-cinema-ready');
+        ensureFramesAroundP(item.shotStart);
         try { cinemaVideo.currentTime = targetT; } catch (_) {}
         if (cinemaVideo.paused) {
           cinemaVideo.play().catch(() => { cinemaVideo.muted = true; cinemaVideo.play().catch(() => {}); });
@@ -2608,37 +2657,91 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     }
 
     if (cinemaMode) {
-      // NEVER read video.currentTime back into smoothProgress while awaiting target seek + first decoded frame!
-      if (!cinemaAwaitingSync && cinemaVideo.duration > 0 && !cinemaVideo.seeking) {
-        const vidT = cinemaVideo.currentTime;
-        smoothProgress = videoTimeToP(vidT);
-        targetProgress = smoothProgress;
-        const maxS = getMaxScroll();
-        virtualScrollY = pToCinemaFrac(smoothProgress) * maxS;
-        currentScrollY = virtualScrollY;
+      const dur = getActiveCinemaDur();
 
-        // Cinema playback stall-recovery watchdog (prevents Chromium buffer/compositor stalls!)
-        if (!cinemaVideo.ended) {
-          if (Math.abs(vidT - cinemaLastVidTime) < 0.005) {
-            cinemaStallSec += dt;
-            if (cinemaStallSec > 1.15) {
-              if (cinemaVideo.paused) {
-                cinemaVideo.play().catch(() => { cinemaVideo.muted = true; cinemaVideo.play().catch(() => {}); });
-              } else if (cinemaVideo.readyState < 3 && cinemaStallSec > 2.2) {
-                try { cinemaVideo.currentTime = Math.min(cinemaVideo.duration - 0.15, vidT + 0.05); } catch (_) {}
-                cinemaVideo.play().catch(() => {});
-                cinemaStallSec = 0;
-              } else {
-                cinemaVideo.play().catch(() => {});
-              }
-              if (cinemaStallSec > 2.6) cinemaStallSec = 0;
-            }
-          } else {
-            cinemaLastVidTime = vidT;
+      if (cinemaVideoSynced) {
+        const vidT = cinemaVideo.currentTime;
+        const jumpedAway =
+          !Number.isFinite(vidT) ||
+          cinemaVideo.seeking ||
+          cinemaVideo.paused ||
+          Math.abs(vidT - cinemaVirtualTime) > 1.8;
+
+        if (jumpedAway && !cinemaVideo.ended) {
+          // Hardware <video> jumped/reset (e.g., iOS Safari seek drop) -> INSTANT silent fallback to videoCanvas!
+          cinemaVideoSynced = false;
+          cinemaLockPrevVidT = -1;
+          cinemaDesyncRecoveries++;
+          document.body.classList.remove('is-cinema-ready');
+        } else if (!cinemaVideo.ended && Math.abs(vidT - cinemaLastVidTime) < 0.004) {
+          cinemaStallSec += dt;
+          if (cinemaStallSec > 0.50) {
+            // Buffer stall on mobile LTE / CDN -> seamlessly continue on videoCanvas while <video> catches up!
+            cinemaVideoSynced = false;
+            cinemaLockPrevVidT = -1;
             cinemaStallSec = 0;
+            cinemaDesyncRecoveries++;
+            document.body.classList.remove('is-cinema-ready');
+          }
+        } else {
+          cinemaVirtualTime = vidT;
+          cinemaLastVidTime = vidT;
+          cinemaStallSec = 0;
+        }
+      }
+
+      if (!cinemaVideoSynced) {
+        // Authoritative smooth virtual cinema clock: advances immediately at t=0ms from ANY random start spot!
+        cinemaVirtualTime = Math.min(dur, cinemaVirtualTime + dt);
+
+        // Background strict hardware <video> sync lock (NEVER reveals <video> at 00:00 or wrong timestamp!)
+        if (cinemaVideo && cinemaVideo.readyState >= 1) {
+          if (cinemaVideo.paused && (now - cinemaLastPlayNudgeTs) > 650) {
+            cinemaLastPlayNudgeTs = now;
+            try { cinemaVideo.play().catch(() => {}); } catch (_) {}
+          }
+          if (!cinemaVideo.seeking) {
+            const vidT = cinemaVideo.currentTime;
+            const signedErr = vidT - cinemaVirtualTime;
+            const resetToZero = vidT < 1.2 && cinemaVirtualTime > 3.2;
+            if (resetToZero || signedErr < -1.15 || signedErr > 2.4) {
+              cinemaLockPrevVidT = -1;
+              if ((now - cinemaLastReseekTs) > 850 && cinemaReseekAttempts < 10) {
+                const seekRttSec = cinemaSeekIssuedTs > 0 ? Math.max(0.2, Math.min(2.4, (now - cinemaSeekIssuedTs) * 0.001)) : 0.4;
+                const leadSec = Math.min(2.0, seekRttSec * 0.72 + 0.25);
+                cinemaLastReseekTs = now;
+                cinemaSeekIssuedTs = now;
+                cinemaReseekAttempts++;
+                try { cinemaVideo.currentTime = Math.max(0, Math.min(dur - 0.15, cinemaVirtualTime + leadSec)); } catch (_) {}
+              }
+            } else if (Math.abs(signedErr) <= 1.05 && cinemaVideo.readyState >= 3 && !cinemaVideo.paused) {
+              // Prove hardware decoder actually advanced forward at the EXACT matching timestamp!
+              if (cinemaLockPrevVidT >= 0 && vidT > cinemaLockPrevVidT + 0.012 && (vidT - cinemaLockPrevVidT) < 0.65) {
+                cinemaVideoSynced = true;
+                cinemaVirtualTime = vidT;
+                cinemaLastVidTime = vidT;
+                cinemaStallSec = 0;
+                cinemaReseekAttempts = 0;
+                document.body.classList.add('is-cinema-ready');
+              } else {
+                cinemaLockPrevVidT = vidT;
+              }
+            }
           }
         }
       }
+
+      smoothProgress = videoTimeToP(cinemaVirtualTime);
+      targetProgress = smoothProgress;
+      const maxS = getMaxScroll();
+      virtualScrollY = pToCinemaFrac(smoothProgress) * maxS;
+      currentScrollY = virtualScrollY;
+
+      if (cinemaVirtualTime >= dur - 0.14) {
+        setCinemaMode(false);
+        jumpToProgress(1.0, true);
+      }
+
       updateBhTimelineCues(smoothProgress);
 
       const inBhZone = smoothProgress >= 0.515 && smoothProgress <= 0.635;
@@ -2653,13 +2756,17 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       bhTremorCur += (bhTremorTarget - bhTremorCur) * Math.min(1, dt * 6.5);
       bhEdgeBreakCur += (bhEdgeBreakTarget - bhEdgeBreakCur) * Math.min(1, dt * 7.5);
 
-      // ONLY use the 2D canvas overlay during the brief 0.50s digital glitch cut or Act 4 perimeter edge-break!
-      // Impact Zoom & Gravity Tremor run directly on the GPU-composited <video> transform (0.05ms, ZERO drawImage(video) lag!)
       const needCinemaCanvasGlitch =
         (bhFxElapsed < bhFxDur && bhFxType === 'glitch') ||
         bhEdgeBreakCur > 0.025;
 
-      if (needCinemaCanvasGlitch) {
+      if (!cinemaVideoSynced) {
+        // Smooth WebP canvas playback while <video> seeks/buffers behind it (zero 00:00 Hero waterfall flash!)
+        bhCanvasOverlayOnCinema = false;
+        videoCanvas.classList.remove('is-glitching');
+        ensureFramesAroundP(smoothProgress);
+        drawFrameForProgress(Math.max(0, Math.min(0.999, smoothProgress)), bhCurZoom, nowSec);
+      } else if (needCinemaCanvasGlitch) {
         bhCanvasOverlayOnCinema = true;
         videoCanvas.classList.add('is-glitching');
         drawFrameForProgress(smoothProgress, bhCurZoom, nowSec);
@@ -2724,8 +2831,25 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       }
     } else if (vw <= 768) {
       videoCanvas.classList.remove('is-glitching');
-      targetProgress = cinemaFracToP(Math.max(0, Math.min(1, window.scrollY / getMaxScroll())));
+      if (now >= programmaticScrollUntil) {
+        targetProgress = cinemaFracToP(Math.max(0, Math.min(1, window.scrollY / getMaxScroll())));
+      }
+      const prevMobP = smoothProgress;
       smoothProgress += (targetProgress - smoothProgress) * Math.min(1, dt * 10);
+      if (Math.abs(targetProgress - smoothProgress) < 0.00025) {
+        if (prevMobP !== targetProgress) scheduleHiddenVideoPreSeek(targetProgress);
+        smoothProgress = targetProgress;
+      }
+      ensureFramesAroundP(smoothProgress);
+    }
+
+    if (window.__cinemaPerf) {
+      window.__cinemaPerf.cinemaMode = cinemaMode;
+      window.__cinemaPerf.cinemaVideoSynced = cinemaVideoSynced;
+      window.__cinemaPerf.cinemaVirtualTime = Number(cinemaVirtualTime.toFixed(2));
+      window.__cinemaPerf.videoCurrentTime = cinemaVideo ? Number((cinemaVideo.currentTime || 0).toFixed(2)) : 0;
+      window.__cinemaPerf.smoothProgress = Number(smoothProgress.toFixed(4));
+      window.__cinemaPerf.desyncRecoveries = cinemaDesyncRecoveries;
     }
 
     if (!cinemaMode) {
