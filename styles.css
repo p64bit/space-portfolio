@@ -129,13 +129,17 @@ body.is-wl [data-wl-show] { display: flex !important; }
   will-change: transform, opacity;
 }
 .cinema-video { z-index: 8; opacity: 0; pointer-events: none; transform: translate3d(0, 0, 0) scale(1.035); will-change: transform, opacity; transition: none; }
-/* Keep <video> at opacity: 0.001 on .is-cinema so Safari/Chromium NEVER throttle its GPU decoder while seeking,
-   and unveil full opacity: 1 ONLY on .is-cinema-ready once exact timestamp lock & live frame advance are verified! */
-body.is-cinema .cinema-video { opacity: 0.001; }
-body.is-cinema-ready .cinema-video { opacity: 1; }
+/* Keep <video> at opacity: 0.001 while priming/seeking so Safari/Chromium NEVER throttle its GPU decoder,
+   and unveil full opacity: 1 ONLY once exact timestamp lock & live frame advance are verified! */
+body.is-cinema .cinema-video,
+body.is-video-scrub-priming .cinema-video { opacity: 0.001; }
+body.is-cinema-ready .cinema-video,
+body.is-video-scrub .cinema-video { opacity: 1; }
 .scene-canvas { z-index: 10; background: #04070c; transition: opacity 0.14s ease; }
-body.is-cinema-ready .scene-canvas { opacity: 0; }
-body.is-cinema-ready .scene-canvas.is-glitching { opacity: 1; transition: none; }
+body.is-cinema-ready .scene-canvas,
+body.is-video-scrub .scene-canvas { opacity: 0; }
+body.is-cinema-ready .scene-canvas.is-glitching,
+body.is-video-scrub .scene-canvas.is-glitching { opacity: 1; transition: none; }
 
 /* Cinema 60fps RAM Preloader Progress Hairline inside Кино 60fps Button */
 #autopilotBtn { position: relative; overflow: hidden; }
@@ -3539,7 +3543,18 @@ body.is-cinema #sceneDrum .rico-dial {
   .scenic-toggle-mars.is-on .scenic-orb { transform: translateX(42px); }
   .scenic-toggle-mars.is-on .scenic-lbl { transform: translateX(-40px); }
 
-  /* Effortless thumb scroll runway */
+  /* Prevent Safari pull-to-refresh / vertical rubber-band bounce while custom hardware-video touch scrub owns vertical flight! */
+  html, body {
+    overscroll-behavior-y: none;
+  }
+  .stage,
+  .overlays,
+  .scene-layer {
+    touch-action: pan-x;
+  }
+  .horizon-finale {
+    touch-action: none;
+  }
   .scroll-runway { height: 2200vh; }
 
   /* Full-viewport Spatial 100dvh Scene Framing (Open Center Stage for 3D Objects + Bottom Thumb Zone!) */
