@@ -58,7 +58,7 @@ const TYPO_SPECS = [
     style: 'sun-corona',
     text: 'ПРИМЕРЫ',
     wl: 'ПРОЕКТЫ',
-    telemetry: 'SOLAR CORONA · LIVE CASES'
+    telemetry: 'SOLAR CORONA · DEMO CASES'
   },
   {
     id: 'blackhole',

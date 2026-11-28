@@ -1077,10 +1077,10 @@ body.w11-open .telemetry-rail { opacity: 0; pointer-events: none; }
   filter: none;
 }
 .scene-layer.is-active .split-headline[data-beam-split] .split-top {
-  transform: translate3d(0, -8px, 0) scale(1);
+  transform: translate3d(0, -16px, 0) scale(1);
 }
 .scene-layer.is-active .split-headline[data-beam-split] .split-bot {
-  transform: translate3d(0, 9px, 0) scale(1);
+  transform: translate3d(0, 17px, 0) scale(1);
 }
 .scene-layer.is-past .split-headline[data-beam-split] .split-half {
   opacity: 0;
@@ -1293,7 +1293,8 @@ body.w11-open .telemetry-rail { opacity: 0; pointer-events: none; }
 }
 body.is-cinema .floating-start-pill,
 body.hud-hidden .floating-start-pill,
-body.w11-open .floating-start-pill {
+body.w11-open .floating-start-pill,
+body.is-sheet-open .floating-start-pill {
   opacity: 0 !important;
   pointer-events: none !important;
   visibility: hidden !important;
@@ -1415,16 +1416,16 @@ body.w11-open .floating-start-pill {
   font-size: clamp(32px, 3.35vw, 52px);
   line-height: 1;
   letter-spacing: -0.03em;
-  margin: 2px 0 14px;
-  padding: 6px 0;
+  margin: 4px 0 18px;
+  padding: 16px 0;
   overflow: visible;
   user-select: none;
 }
 .split-half { display: block; transition: transform 0.76s var(--spring); }
 .split-top { clip-path: inset(-30% -20% 50% -20%); }
-.split-bot { position: absolute; left: 0; top: 6px; clip-path: inset(50% -20% -30% -20%); }
-.scene-layer.is-active .split-tight .split-top { transform: translateY(-7px); }
-.scene-layer.is-active .split-tight .split-bot { transform: translateY(8px); }
+.split-bot { position: absolute; left: 0; top: 16px; clip-path: inset(50% -20% -30% -20%); }
+.scene-layer.is-active .split-tight .split-top { transform: translateY(-16px); }
+.scene-layer.is-active .split-tight .split-bot { transform: translateY(17px); }
 
 .split-ribbon {
   position: absolute;
@@ -3398,8 +3399,8 @@ body.is-cinema #sceneDrum .rico-dial {
   text-shadow: 0 2px 16px rgba(0, 0, 0, 0.96);
   transition: transform 0.34s var(--spring), color 0.25s, text-shadow 0.25s;
 }
-.edge-left { left: clamp(72px, 8.8vw, 142px); }
-.edge-right { right: clamp(72px, 8.8vw, 142px); }
+.edge-left { left: clamp(98px, 11.4vw, 178px); }
+.edge-right { right: clamp(98px, 11.4vw, 178px); }
 
 .edge-arrow {
   font-family: var(--font-mono);
@@ -3707,14 +3708,24 @@ body.is-cinema #sceneDrum .rico-dial {
   .editorial-metric strong i { font-size: 10.5px; }
   .editorial-metric span { font-size: 8.5px; line-height: 1.25; }
 
-  /* Split Headlines (Asteroid & Mars) */
+  /* Split Headlines (Asteroid & Mars — generous separation so center ribbon NEVER collides with split letters!) */
   .split-headline {
-    font-size: clamp(24px, 7vw, 31px);
-    margin-bottom: 8px;
+    font-size: clamp(24px, 6.8vw, 31px);
+    padding: 13px 0;
+    margin: 2px 0 12px;
+  }
+  .split-bot { top: 13px; }
+  .scene-layer.is-active .split-headline[data-beam-split] .split-top,
+  .scene-layer.is-active .split-tight .split-top {
+    transform: translate3d(0, -13px, 0) scale(1);
+  }
+  .scene-layer.is-active .split-headline[data-beam-split] .split-bot,
+  .scene-layer.is-active .split-tight .split-bot {
+    transform: translate3d(0, 14px, 0) scale(1);
   }
   .split-ribbon {
-    font-size: 8.2px;
-    padding: 3px 9px;
+    font-size: 8px;
+    padding: 2.5px 9px;
     letter-spacing: 0.08em;
   }
 
@@ -4382,22 +4393,30 @@ body.is-cinema #sceneDrum .rico-dial {
   .horizon-planet-hint { font-size: 9px; letter-spacing: 0.1em; margin-top: 2px; }
   .hz-hover-cue { display: none !important; }
   .horizon-edge {
-    top: 47%;
+    top: 57%;
     transform: translateY(-50%);
-    max-width: 44%;
-    padding: 8px 6px;
+    max-width: 45%;
+    padding: 4px 9px;
     gap: 4px;
+    border-radius: 999px;
+    background: rgba(6, 10, 18, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.16);
   }
-  .edge-left { left: 6px; }
-  .edge-right { right: 6px; }
-  .edge-arrow { font-size: 12px; }
+  .edge-left { left: 8px; }
+  .edge-right { right: 8px; }
+  .edge-arrow { font-size: 11px; }
   .edge-name {
-    font-size: 9px;
-    letter-spacing: 0.08em;
+    font-size: 8.5px;
+    letter-spacing: 0.07em;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .edge-left:hover, .edge-right:hover { transform: translateY(-50%); }
+
+  /* When mobile calculator sheet expands, collapse empty gap above it so Telegram CTA stays 100% inside viewport! */
+  body.is-sheet-open #sceneDrum .gargantua-void { min-height: 12px !important; flex: 0 1 12px; }
+  body.is-sheet-open #sceneDrum .rico-dial { height: 74px; }
+  body.is-sheet-open #sceneDrum { padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 10px); }
 
   .hz-down-orb {
     display: grid;

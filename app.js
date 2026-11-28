@@ -9,7 +9,7 @@
    - Zero em-dashes in UI text
    ========================================================================== */
 
-import { createCosmicHorizon } from './cosmic-horizon.js?v=108';
+import { createCosmicHorizon } from './cosmic-horizon.js?v=112';
 import { initLivingFX } from './living-fx.js?v=103b';
 import { createLivingSceneRenderer } from './living-scene-shader.js?v=110';
 import { createSpaceSoundEngine } from './sound-engine.js?v=99';
@@ -324,9 +324,9 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       const e = Math.pow(s, 0.78);
       const inv = 1 - e;
 
-      // Quadratic Bezier: P0 (tucked behind BH photon ring) -> P1 (high left gravity slingshot arc) -> P2 (home slot!)
+      // Quadratic Bezier: P0 (tucked behind BH photon ring) -> P1 (clean lower-left gravity slingshot arc BELOW kicker!) -> P2 (home slot!)
       const p0x = W * 0.495, p0y = H * 0.462 + off * 7;
-      const p1x = W * 0.285, p1y = H * 0.235 + off * 14;
+      const p1x = W * 0.285, p1y = Math.max(it.homeY + 46, H * 0.375) + off * 10;
       const p2x = it.homeX,  p2y = it.homeY;
 
       const px = inv * inv * p0x + 2 * inv * e * p1x + e * e * p2x;
@@ -2333,6 +2333,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   let monolithSheetExpanded = false;
   function setMonolithSheetExpanded(exp, playSfx = true) {
     monolithSheetExpanded = Boolean(exp);
+    document.body.classList.toggle('is-sheet-open', monolithSheetExpanded);
     if (monolithCardEl) monolithCardEl.classList.toggle('is-sheet-expanded', monolithSheetExpanded);
     if (monolithSheetToggle) monolithSheetToggle.setAttribute('aria-expanded', String(monolithSheetExpanded));
     if (monolithSheetLbl) monolithSheetLbl.textContent = monolithSheetExpanded ? 'Свернуть ⌄' : 'Калькулятор ⌃';
@@ -3395,7 +3396,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     {
       id: 'sun',
       name: 'Примеры работ',
-      desc: 'Реальные сайты на живом трафике: многостраничная клиника «Доктор Лопатин» с 3D героем и премиум-студия BrendAuto.',
+      desc: 'Интерактивные демо-проекты: многостраничная клиника «Доктор Лопатин» с 3D героем и премиум-студия BrendAuto.',
       jump: 0.440,
       thumb: 'media/worlds/sun.webp'
     },
@@ -4175,11 +4176,14 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     }
     prevPillProgress = smoothProgress;
     if (floatingStartPill) {
+      const inMobDrumDock = vw <= 768 && smoothProgress >= 0.515 && smoothProgress <= 0.635;
       const showStartPill =
         !cinemaMode &&
         mobScrubState === 'idle' &&
         !horizonOpenNow &&
         !isHudHidden &&
+        !monolithSheetExpanded &&
+        !inMobDrumDock &&
         smoothProgress < 0.962 &&
         (now - lastMotionTs) >= 440;
       floatingStartPill.classList.toggle('is-visible', showStartPill);
