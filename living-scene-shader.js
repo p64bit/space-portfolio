@@ -910,15 +910,28 @@ export function resolveLivingScene(p) {
 export function createLivingSceneRenderer() {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
+  canvas.className = 'living-canvas';
+  canvas.setAttribute('aria-hidden', 'true');
   const gl = canvas.getContext('webgl', {
     alpha: false,
     antialias: false,
     depth: false,
     stencil: false,
-    preserveDrawingBuffer: true,
+    preserveDrawingBuffer: false,
     powerPreference: 'high-performance'
   });
   if (!gl) return null;
+
+  // Detect pure-CPU software WebGL (SwiftShader / llvmpipe / Basic Render Driver) so browsers without GPU accel never lag at 2 FPS!
+  try {
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    if (dbg) {
+      const rName = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '');
+      if (/swiftshader|llvmpipe|software|basic render/i.test(rName)) {
+        return null;
+      }
+    }
+  } catch (_) {}
 
   function compile(type, src) {
     const sh = gl.createShader(type);

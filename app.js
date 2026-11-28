@@ -11,7 +11,7 @@
 
 import { createCosmicHorizon } from './cosmic-horizon.js?v=108';
 import { initLivingFX } from './living-fx.js?v=103b';
-import { createLivingSceneRenderer } from './living-scene-shader.js?v=105';
+import { createLivingSceneRenderer } from './living-scene-shader.js?v=110';
 import { createSpaceSoundEngine } from './sound-engine.js?v=99';
 
 (() => {
@@ -410,6 +410,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   let cinemaReseekAttempts = 0;
   let cinemaDesyncRecoveries = 0;
   let lastEnsureFrameIdx = -999;
+  let lastFallbackEnsureTs = 0;
   let mobIdleVideoEl = null;
   let mobIdleVideoKey = null;
   let cinemaBoostRate = 1.0;        // Temporary forward scroll turbo-boost on top of active Play (decays smoothly to 1.0x!)
@@ -598,38 +599,84 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   }
 
   // Unified 10-Mode GPU WebGL Dual-Phase Flow-Map Cinemagraph Engine
-  // Runs on BOTH Desktop and Mobile STRICTLY while standing still (0 draw calls during scroll -> 60fps scroll + living Sun/Black Hole on stop!)
+  // Mounted directly inside #stage as a ZERO-COPY GPU swapchain layer (eliminates ctx.drawImage(webglCanvas) GPU->CPU readback stalls!)
+  // Runs STRICTLY while standing still + auto-adapts pacing on slow/software GPUs so UI & scrolling ALWAYS stay silky 60fps!
   const livingRenderer = createLivingSceneRenderer();
+  if (livingRenderer && livingRenderer.canvas && videoCanvas && videoCanvas.parentNode) {
+    videoCanvas.insertAdjacentElement('afterend', livingRenderer.canvas);
+  }
+  let livingCanvasVisible = false;
+  let livingLastDrawMs = 0;
+  let livingPrevRafTs = 0;
+  let livingSlowStreak = 0;
+  let livingDisabledSoftware = false;
+  let livingThrottleMs = 0;
 
-  function drawLivingSceneFlow(targetCtx, p, cw, ch, zoom, nowSec) {
-    if (!livingRenderer || !livingRenderer.isActive(p)) return drawBlendedWebp(targetCtx, p, cw, ch, zoom);
+  function setLivingCanvasVisible(vis) {
+    const next = Boolean(vis);
+    if (next === livingCanvasVisible) return;
+    livingCanvasVisible = next;
+    if (!next) livingPrevRafTs = 0;
+    if (livingRenderer && livingRenderer.canvas) {
+      livingRenderer.canvas.classList.toggle('is-visible', next);
+    }
+  }
+
+  function renderLivingDirect(p, cw, ch, zoom, nowSec) {
+    if (!livingRenderer || livingDisabledSoftware || !livingRenderer.isActive(p)) return false;
+    const nowMs = performance.now();
+    // True GPU-compositor frame pacing check (skip first 2.5s cold boot so real GPUs never false-trip during font/asset init!)
+    if (livingCanvasVisible && livingPrevRafTs > 0 && nowMs > 2500 && document.visibilityState === 'visible') {
+      const rafGap = nowMs - livingPrevRafTs;
+      if (rafGap > 115 && rafGap < 2500) {
+        livingSlowStreak++;
+        if (livingSlowStreak >= 4) {
+          livingDisabledSoftware = true;
+          setLivingCanvasVisible(false);
+          return false;
+        }
+        livingThrottleMs = 66;
+      } else if (rafGap > 28 && rafGap <= 105) {
+        livingSlowStreak = Math.max(0, livingSlowStreak - 1);
+        livingThrottleMs = 33;
+      } else if (rafGap <= 24) {
+        livingSlowStreak = 0;
+        livingThrottleMs = 0;
+      }
+    }
+    if (livingThrottleMs > 0 && (nowMs - livingLastDrawMs) < livingThrottleMs && livingCanvasVisible) {
+      return true;
+    }
+
     const astroLift = getMobAstronautLift(p);
     const effZoom = zoom * (1 + astroLift * 0.14);
     const liftYFrac = 0.088 * astroLift;
+    let ok = false;
 
     // Zero-network exact-pixel handoff (Desktop & Mobile): feed the paused <video> directly into WebGL tex0 ONCE per stop!
     if (!bhShotActive && mobIdleVideoEl && mobIdleVideoKey && mobIdleVideoEl.readyState >= 2 && mobIdleVideoEl.videoWidth > 0) {
-      if (livingRenderer.render(mobIdleVideoEl, null, 0, cw, ch, effZoom, nowSec, p, liftYFrac, mobIdleVideoKey)) {
-        targetCtx.globalAlpha = 1;
-        targetCtx.drawImage(livingRenderer.canvas, 0, 0, cw, ch);
-        return true;
+      ok = livingRenderer.render(mobIdleVideoEl, null, 0, cw, ch, effZoom, nowSec, p, liftYFrac, mobIdleVideoKey);
+    }
+    if (!ok) {
+      const fPos = Math.max(0, Math.min(maxFramesReady - 1, p * (maxFramesReady - 1)));
+      const i0 = Math.floor(fPos);
+      const i1 = Math.min(maxFramesReady - 1, i0 + 1);
+      const frac = fPos - i0;
+      const img0 = findNearestLoaded(i0);
+      if (img0) {
+        const img1 = (frac > 0.008 && i1 !== i0) ? findNearestLoaded(i1) : img0;
+        const smoothA = frac * frac * (3 - 2 * frac);
+        ok = livingRenderer.render(img0, img1, smoothA, cw, ch, effZoom, nowSec, p, liftYFrac, null);
       }
     }
 
-    const fPos = Math.max(0, Math.min(maxFramesReady - 1, p * (maxFramesReady - 1)));
-    const i0 = Math.floor(fPos);
-    const i1 = Math.min(maxFramesReady - 1, i0 + 1);
-    const frac = fPos - i0;
-    const img0 = findNearestLoaded(i0);
-    if (!img0) return false;
-    const img1 = (frac > 0.008 && i1 !== i0) ? findNearestLoaded(i1) : img0;
-    const smoothA = frac * frac * (3 - 2 * frac);
-    if (livingRenderer.render(img0, img1, smoothA, cw, ch, effZoom, nowSec, p, liftYFrac, null)) {
-      targetCtx.globalAlpha = 1;
-      targetCtx.drawImage(livingRenderer.canvas, 0, 0, cw, ch);
+    if (ok) {
+      livingLastDrawMs = performance.now();
+      livingPrevRafTs = nowMs;
+      setLivingCanvasVisible(true);
       return true;
     }
-    return drawBlendedWebp(targetCtx, p, cw, ch, zoom);
+    return false;
   }
 
   // Draws Perimeter Reality-Break Corruption ONLY around the 4 outer edges of the screen (Act 4!)
@@ -743,8 +790,18 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     const fxActive = bhFxElapsed < bhFxDur && bhFxType !== 'none';
     const hasOngoingBhFx = bhTremorCur > 0.015 || bhEdgeBreakCur > 0.015;
     // Skip heavy WebGL flow shader ONLY while actively scrubbing (Sun, Black Hole Panorama & Astronaut all live & breathe on stop!)
-    const inLivingScene = !cinemaMode && !isUserScrolling && Boolean(livingRenderer && livingRenderer.isActive(p));
+    const inLivingScene = !cinemaMode && !isUserScrolling && !livingDisabledSoftware && Boolean(livingRenderer && livingRenderer.isActive(p));
     const needDynamic = fxActive || hasOngoingBhFx || inLivingScene || cinemaMode;
+
+    // ZERO-COPY FAST-PATH: when standing still in a Living Scene without active glitch/tremor FX,
+    // render directly on the GPU-composited WebGL livingCanvas (ZERO ctx.drawImage(webglCanvas) GPU->CPU readbacks!)
+    if (inLivingScene && !fxActive && !hasOngoingBhFx && !cinemaMode) {
+      if (renderLivingDirect(p, cw, ch, zoom, nowSec)) {
+        lastRenderKey = `liv_${nowSec.toFixed(3)}`;
+        return;
+      }
+    }
+    setLivingCanvasVisible(false);
 
     const quantP = Math.round(p * 32000);
     const quantZ = Math.round(zoom * 1000);
@@ -919,13 +976,10 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       glitchCanvas.width = cw;
       glitchCanvas.height = ch;
     }
-    // Photorealistic 60 FPS GPU WebGL Dual-Phase Flow-Map Advection across ALL 10 living objects (zero static freeze!)
     // CRITICAL: NEVER draw <video> onto canvas unless cinemaVideoSynced is verified (prevents 00:00 Hero waterfall flash!)
     const drewBase = (cinemaMode && cinemaVideoSynced)
       ? (drawLiveVideoToCtx(glitchCtx, cw, ch, finalZoom) || drawBlendedWebp(glitchCtx, p, cw, ch, finalZoom))
-      : inLivingScene
-        ? drawLivingSceneFlow(glitchCtx, p, cw, ch, finalZoom, nowSec)
-        : drawBlendedWebp(glitchCtx, p, cw, ch, finalZoom);
+      : drawBlendedWebp(glitchCtx, p, cw, ch, finalZoom);
     if (!drewBase) return;
     lastRenderKey = rKey;
 
@@ -974,29 +1028,22 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   function buildLoadOrder() {
     const order = [], seen = new Uint8Array(TOTAL_FRAMES);
     const push = (i) => { if (i >= 0 && i < TOTAL_FRAMES && !seen[i]) { seen[i] = 1; order.push(i); } };
-    // Always prioritize permanent keyframe anchors first (covers entire 0..1 timeline in ~52 frames!)
+    // Preload ONLY the ~65 permanent keyframe anchors (~2MB total) on BOTH Desktop & Mobile so HTTP/2 stays 100% free for the 26MB hardware MP4s!
     for (let i = 0; i < TOTAL_FRAMES; i++) if (isAnchorFrame[i]) push(i);
-    // On desktop, follow with dense progressive frames (mobile stays on anchor skeleton + on-demand sliding window!)
-    if (window.innerWidth > 768) {
-      for (let i = 0; i < 36; i++) push(i);
-      for (let s = 32; s >= 2; s = s >> 1) for (let i = 0; i < TOTAL_FRAMES; i += s) push(i);
-    }
     return order;
   }
 
   const loadQueue = buildLoadOrder();
   let queuePos = 0;
   let webpActiveWorkers = 0;
-  const getPreloadConcurrency = () => (vw <= 768 ? 2 : 3);
+  const getPreloadConcurrency = () => 2;
 
   function loadNextFrame() {
     if (cinemaMode || isUserScrolling || queuePos >= loadQueue.length) return;
-    // Cap background preload density so memory NEVER bloats (local sliding window handles exact frames on demand!)
-    if (vw > 768 && liveNonAnchorCount >= 180) return;
     let idx = -1;
     while (queuePos < loadQueue.length) {
       const cand = loadQueue[queuePos++];
-      if (vw <= 768 && !isAnchorFrame[cand]) continue;
+      if (!isAnchorFrame[cand]) continue;
       if (!frameRequested[cand]) { idx = cand; break; }
     }
     if (idx < 0) return;
@@ -1141,7 +1188,11 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   }
 
   window.__cinemaPerf = { ramReady: false, ramPct: 0, blobAttached: false, horizonPrewarmed: false };
-  setTimeout(startCinemaRamPrefetch, 4000);
+  // Lightweight 26MB 0-B-frame MP4 streams natively via HTTP 206 Range with ZERO duplicate 100MB RAM fetch contention!
+  {
+    const btn = document.getElementById('autopilotBtn');
+    if (btn) btn.style.setProperty('--buf-op', '0');
+  }
 
   let cachedMaxScroll = 1;
   function refreshMaxScroll() {
@@ -1156,10 +1207,10 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     vw = window.innerWidth;
     vh = window.innerHeight;
     dpr = Math.min(window.devicePixelRatio || 1, 2);
-    // 1.0x logical canvas on mobile cuts pixel fill-rate by 36% during fast thumb flings while keeping crisp 720p video!
-    const canvasDpr = vw <= 768 ? 1.0 : Math.min(dpr, 1.5);
-    videoCanvas.width = Math.round(vw * canvasDpr);
-    videoCanvas.height = Math.round(vh * canvasDpr);
+    // Match 1280x720 source cleanly (1.0x logical DPR capped at 1280px wide -> 3.2x lighter Desktop GPU WebGL shader, zero quality loss!)
+    const canvasScale = vw <= 768 ? 1.0 : Math.min(1.0, 1280 / Math.max(1, vw));
+    videoCanvas.width = Math.round(vw * canvasScale);
+    videoCanvas.height = Math.round(vh * canvasScale);
     glitchCanvas.width = videoCanvas.width;
     glitchCanvas.height = videoCanvas.height;
     refreshMaxScroll();
@@ -1219,15 +1270,16 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     const streakMult = 1.0 + Math.min(0.90, desktopWheelStreak * 0.15);
     // Unifies discrete mouse wheel notches (~100px / 140ms) & smooth precision trackpads (~14px / 16ms)
     const effDtSec = isKey ? 0.12 : Math.max(0.024, Math.min(0.16, dtWheel * 0.001));
-    const equivPxPerSec = (Math.abs(rawDelta) / effDtSec) * 0.72;
-    const maxDesktopRate = dir > 0 ? 8.5 : 10.5;
-    const desiredSpeed = Math.min(maxDesktopRate, Math.max(1.35, pxVelToVideoRate(equivPxPerSec, streakMult)));
+    const equivPxPerSec = (Math.abs(rawDelta) / effDtSec) * 0.68;
+    // Safe hardware decode cap on Desktop Windows/Mac DXVA (5.5x * 30fps = 165fps 720p 0-B-frame -> 0% GPU deadlocks!)
+    const maxDesktopRate = 5.5;
+    const desiredSpeed = Math.min(maxDesktopRate, Math.max(1.25, pxVelToVideoRate(equivPxPerSec, streakMult)));
     const desiredSigned = dir * desiredSpeed;
 
     if (cinemaMode) {
       if (dir > 0) {
         // Scrolling FORWARD while Play is ON -> turbo-boost Play cleanly without cancelling it!
-        cinemaBoostRate = Math.min(8.5, Math.max(1.65, cinemaBoostRate + (desiredSpeed - cinemaBoostRate) * 0.72));
+        cinemaBoostRate = Math.min(5.5, Math.max(1.6, cinemaBoostRate + (desiredSpeed - cinemaBoostRate) * 0.72));
         return;
       } else {
         // Scrolling BACKWARD while Play is ON -> user wants to rewind -> exit Play cleanly & engage hardware reverse!
@@ -1247,12 +1299,12 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     } else {
       mobScrollVel += (desiredSigned - mobScrollVel) * 0.76;
     }
-    mobScrollVel = Math.max(-10.5, Math.min(8.5, mobScrollVel));
+    mobScrollVel = Math.max(-5.5, Math.min(5.5, mobScrollVel));
 
     const dur = getActiveCinemaDur();
     if (dir > 0 && cinemaVirtualTime < dur - 3.5) {
       desktopFwdBurst = (dtWheel < 360 ? desktopFwdBurst * Math.exp(-dtWheel / 380) : 0) + Math.abs(rawDelta) * streakMult;
-      if (desktopFwdBurst >= 1050 || (desktopWheelStreak >= 4 && mobScrollVel >= 7.0)) {
+      if (desktopFwdBurst >= 1050 || (desktopWheelStreak >= 4 && mobScrollVel >= 4.6)) {
         // Strong forward scroll -> arms seamless atomic Autoplay latch (glides smoothly into 1.0x Play!)
         mobAutoplayArmed = true;
       }
@@ -1427,6 +1479,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     mobIdleVideoKey = null;
     mobIdleHandoffDone = false;
     mobVideoHoldingFrame = false;
+    setLivingCanvasVisible(false);
 
     if (switchingDir) {
       // Switching direction (or waking from living idle): cleanly pause opposite video & reset lock-in state
@@ -1842,7 +1895,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
           try { cinemaVideoRev.currentTime = targetRevT; } catch (_) {}
         }
       }
-    }, 180);
+    }, 90);
   }
 
   // Zero-blink atomic handoff: transfers an ALREADY-PLAYING synced mobile forward <video> directly into 1.0x Cinema Autoplay!
@@ -3463,7 +3516,8 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
         cinemaBoostRate = 1.0 + (cinemaBoostRate - 1.0) * Math.exp(-dt * 4.0);
         if (cinemaBoostRate < 1.02) cinemaBoostRate = 1.0;
       }
-      const appliedCinemaRate = Math.max(1.0, Math.min(10.5, cinemaBoostRate));
+      const maxCinemaBoost = vw > 768 ? 5.5 : 8.5;
+      const appliedCinemaRate = Math.max(1.0, Math.min(maxCinemaBoost, cinemaBoostRate));
       if (cinemaVideo && Math.abs(appliedCinemaRate - cinemaAppliedRate) > 0.04) {
         cinemaAppliedRate = appliedCinemaRate;
         try { cinemaVideo.playbackRate = cinemaAppliedRate; } catch (_) {}
@@ -3669,7 +3723,8 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
           if (isRev && cinemaVirtualTime <= 0.05) cinemaVirtualTime = 0;
           stopMobScrubClean(now);
         } else {
-          const maxActiveRate = (vw > 768 && !isRev) ? 8.5 : 10.5;
+          // Hardware-safe decode caps: Desktop DXVA <= 5.5x (165fps 720p 0-B-frame = 0 deadlocks!), iPhone VideoToolbox <= 8.5x
+          const maxActiveRate = vw > 768 ? 5.5 : 8.5;
           const desiredRate = Math.max(0.50, Math.min(maxActiveRate, absVel));
           if (vid && Math.abs(desiredRate - mobAppliedRate) > 0.04) {
             mobAppliedRate = desiredRate;
@@ -3714,7 +3769,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
               ? Math.max(0, Math.min(rDur - 0.08, rDur - cinemaVirtualTime))
               : Math.max(0, Math.min(dur - 0.08, cinemaVirtualTime));
             if (vid && vid.src && vid.readyState >= 1) {
-              if (vid.paused && (now - mobLastSeekTs) > 420) {
+              if (vid.paused && (now - mobLastSeekTs) > 650) {
                 try { vid.play().catch(() => {}); } catch (_) {}
               }
               if (!vid.seeking) {
@@ -3723,13 +3778,13 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
                 const resetToZero = vidT < 1.0 && nextExpectedT > 3.0;
                 if (resetToZero || signedErr < -1.15 || signedErr > 2.4) {
                   mobLockPrevT = -1;
-                  if ((now - mobLastSeekTs) > 620 && mobReseekAttempts < 6) {
-                    const rtt = mobSeekIssuedTs > 0 ? Math.max(0.15, Math.min(1.6, (now - mobSeekIssuedTs) * 0.001)) : 0.25;
+                  if ((now - mobLastSeekTs) > 950 && mobReseekAttempts < 3) {
+                    const rtt = mobSeekIssuedTs > 0 ? Math.max(0.15, Math.min(1.4, (now - mobSeekIssuedTs) * 0.001)) : 0.25;
                     mobLastSeekTs = now;
                     mobSeekIssuedTs = now;
                     mobReseekAttempts++;
                     const maxT = (isRev ? rDur : dur) - 0.14;
-                    try { vid.currentTime = Math.max(0, Math.min(maxT, nextExpectedT + rtt * desiredRate * 0.55)); } catch (_) {}
+                    try { vid.currentTime = Math.max(0, Math.min(maxT, nextExpectedT + rtt * desiredRate * 0.50)); } catch (_) {}
                   }
                 } else if (Math.abs(signedErr) <= 1.25 && vid.readyState >= 3 && !vid.paused) {
                   const maxStep = Math.max(1.8, desiredRate * 0.35);
@@ -3755,7 +3810,10 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
           targetProgress = smoothProgress;
           virtualScrollY = pToCinemaFrac(smoothProgress) * getMaxScroll();
           currentScrollY = virtualScrollY;
-          if (!mobVideoSynced) ensureFramesAroundP(smoothProgress);
+          if (!mobVideoSynced && (now - lastFallbackEnsureTs) > 220) {
+            lastFallbackEnsureTs = now;
+            ensureFramesAroundP(smoothProgress);
+          }
         }
       } else if (!mobVideoHoldingFrame && !horizonOpen) {
         if (now >= programmaticScrollUntil) {
@@ -3815,23 +3873,25 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       !horizonFinale.classList.contains('is-open') &&
       (now - mobIdleSinceTs) >= 110
     ) {
-      if (livingRenderer && livingRenderer.isActive(smoothProgress)) {
+      if (!livingDisabledSoftware && livingRenderer && livingRenderer.isActive(smoothProgress)) {
         const pausedVid = getMobVideoForDir(mobActiveVideoDir);
         if (pausedVid && pausedVid.readyState >= 2 && pausedVid.videoWidth > 0 && !pausedVid.seeking) {
           mobIdleVideoEl = pausedVid;
           mobIdleVideoKey = `${mobActiveVideoDir}_${pausedVid.currentTime.toFixed(3)}`;
           lastRenderKey = '';
           drawFrameForProgress(Math.max(0, Math.min(0.999, smoothProgress)), bhCurZoom, nowSec);
-          if (lastRenderKey !== '') {
+          if (livingCanvasVisible) {
             mobIdleHandoffDone = true;
             mobVideoHoldingFrame = false;
             mobVideoSynced = false;
             clearMobVideoBodyClasses();
-            attachCinemaBlobIfIdle();
+          } else if (livingDisabledSoftware) {
+            // Software WebGL detected -> keep crisp paused <video> right on screen (0 lag, 0 WebP flash!)
+            mobIdleHandoffDone = true;
           }
         }
       } else {
-        // Stopped in a brief non-living transition gap -> keep crisp paused <video> on screen (0 WebP download!)
+        // Non-living gap OR software WebGL -> keep crisp paused <video> right on screen (0 WebP download!)
         mobIdleHandoffDone = true;
       }
     }

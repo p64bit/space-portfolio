@@ -140,9 +140,25 @@ body.is-video-scrub .cinema-video:not(.cinema-video-rev) { opacity: 1; }
 body.is-video-scrub-rev-priming .cinema-video-rev { opacity: 0.001; }
 body.is-video-scrub-rev .cinema-video-rev { opacity: 1; }
 .scene-canvas { z-index: 10; background: #04070c; transition: opacity 0.18s ease; }
+.living-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  z-index: 11;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+  will-change: opacity;
+}
+.living-canvas.is-visible { opacity: 1; }
 body.is-cinema-ready .scene-canvas,
 body.is-video-scrub .scene-canvas,
 body.is-video-scrub-rev .scene-canvas { opacity: 0; transition: opacity 0.06s linear; }
+body.is-cinema-ready .living-canvas,
+body.is-video-scrub .living-canvas,
+body.is-video-scrub-rev .living-canvas { opacity: 0 !important; transition: opacity 0.06s linear; }
 body.is-cinema-ready .scene-canvas.is-glitching,
 body.is-video-scrub .scene-canvas.is-glitching,
 body.is-video-scrub-rev .scene-canvas.is-glitching { opacity: 1; transition: none; }
