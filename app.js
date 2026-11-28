@@ -141,6 +141,14 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   const ctx = videoCanvas.getContext('2d', { alpha: false });
   const cinemaVideo = document.getElementById('cinemaVideo');
   const cinemaVideoRev = document.getElementById('cinemaVideoRev');
+  if (cinemaVideoRev) {
+    cinemaVideoRev.addEventListener('loadedmetadata', () => {
+      if (cinemaVideoRev.paused && mobScrubState === 'idle') {
+        const rDur = getRevCinemaDur();
+        try { cinemaVideoRev.currentTime = Math.max(0, Math.min(rDur - 0.14, rDur - pToVideoTime(smoothProgress))); } catch (_) {}
+      }
+    }, { once: true });
+  }
   const spaceSound = createSpaceSoundEngine();
   const fxCanvas = document.getElementById('fxCanvas');
   const heroFxCanvas = document.getElementById('heroFxCanvas');
@@ -417,11 +425,11 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   let cinemaAppliedRate = 1.0;
   let mobCinemaBoostTouch = false;  // True while dragging forward inside active Play on mobile
   let mobAutoplayArmed = false;     // Strong forward scroll arms seamless handoff into 1.0x Play!
-  let isHyperWarp = false;          // Dual-Gear Overdrive (above HW decode safe limit -> locked 60fps pre-decoded ImageBitmap warp, 0 DXVA load!)
-  const getHwMaxRate = () => (vw > 768 ? 5.5 : 8.5);
-  const getHyperEnterVel = () => (vw > 768 ? 6.2 : 9.2);
-  const getHyperExitVel = () => (vw > 768 ? 5.0 : 7.6);
-  const getMaxScrollVel = () => (vw > 768 ? 22.0 : 20.0);
+  let isHyperWarp = false;          // Disabled in v114: 100% pure hardware 720p 0-B-frame <video> (<=6.5x PC, <=8.0x Mobile -> 0 jumps, 60fps locked!)
+  const getHwMaxRate = () => (vw > 768 ? 6.5 : 8.0);
+  const getHyperEnterVel = () => 99.0;
+  const getHyperExitVel = () => 98.0;
+  const getMaxScrollVel = () => (vw > 768 ? 6.5 : 8.0);
 
   function isFrameReady(f) {
     if (!f) return false;
@@ -1133,14 +1141,11 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     resumeWebpPreloader();
   }
   setTimeout(() => {
-    // Pre-decode heavy iPhone showcase strips off-thread immediately at boot so even cold 900ms scroll into #sceneCases has 0ms decode spike!
+    // Pre-decode heavy iPhone showcase strips off-thread immediately at boot so cold scroll into #sceneCases has 0ms decode spike!
     document.querySelectorAll('#sceneCases .iphone3d-scroll-strip img').forEach((im) => {
       if (typeof im.decode === 'function') im.decode().catch(() => {});
     });
   }, 250);
-  setTimeout(() => {
-    if (!cinemaMode && !isUserScrolling) maybeEnqueuePhase2WarpAnchors();
-  }, 1600);
 
   function loadNextFrame() {
     if (cinemaMode || isUserScrolling || queuePos >= loadQueue.length) return;
@@ -1377,19 +1382,19 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     desktopLastWheelDir = dir;
 
     const maxVel = getMaxScrollVel();
-    // Calm/Normal zone (b <= 340px / 240ms): linear 1.5x..5.3x -> stays inside Gear 1 hardware <video>!
-    // Fast/Furious zone (b > 340px / 240ms): RawAccel power-law ramp + sustained-spin boost -> 6x..38x Hyper-Warp!
+    // Smooth 100% pure-hardware-<video> mouse acceleration curve (1.2x..8.5x, ZERO WebP slideshow swaps!):
+    // - Gentle 1 notch (b~100): ~1.7x controllable | Normal (b~280): ~3.4x | Furious spin (b>=650): smooth 8.5x hardware 60fps!
     let desiredSpeed;
     if (isKey) {
-      desiredSpeed = Math.min(maxVel, Math.abs(rawDelta) > 180 ? 11.5 : 3.6) * (1 + Math.min(1.4, desktopWheelStreak * 0.14));
-    } else if (desktopBurstPx <= 340) {
-      desiredSpeed = 1.15 + (desktopBurstPx / 340) * 4.15;
+      desiredSpeed = Math.min(maxVel, (Math.abs(rawDelta) > 180 ? 5.8 : 2.8) * (1 + Math.min(0.8, desktopWheelStreak * 0.12)));
+    } else if (desktopBurstPx <= 300) {
+      desiredSpeed = 1.05 + (desktopBurstPx / 300) * 2.55;
     } else {
-      const excess = (desktopBurstPx - 340) / 140;
-      const sustainedBoost = 1.0 + Math.min(1.15, Math.max(0, desktopWheelStreak - 4) * 0.11);
-      desiredSpeed = (5.3 + Math.pow(excess, 1.55) * 4.2) * sustainedBoost;
+      const excess = (desktopBurstPx - 300) / 220;
+      const sustainedBoost = 1.0 + Math.min(0.45, Math.max(0, desktopWheelStreak - 4) * 0.06);
+      desiredSpeed = (3.6 + Math.pow(excess, 1.38) * 2.4) * sustainedBoost;
     }
-    desiredSpeed = Math.max(1.25, Math.min(maxVel, desiredSpeed));
+    desiredSpeed = Math.max(1.20, Math.min(maxVel, desiredSpeed));
     const desiredSigned = dir * desiredSpeed;
 
     if (cinemaMode) {
@@ -1638,6 +1643,12 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     const isRev = dir === 'reverse';
     const switchingDir = mobActiveVideoDir !== dir;
 
+    // CRITICAL FIX (v114): NEVER interrupt or re-seek an already-playing synced hardware <video> on consecutive wheel/touch ticks!
+    if (!switchingDir && mobScrubState === dir && mobVideoSynced && vid && !vid.paused && !vid.seeking) {
+      mobResumeGraceUntil = now + 260;
+      return;
+    }
+
     mobIdleVideoEl = null;
     mobIdleVideoKey = null;
     mobIdleHandoffDone = false;
@@ -1685,14 +1696,16 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       } catch (_) {}
     }
 
-    if (vid.readyState >= 1 && !vid.seeking) {
+    // Issue ONE clean lead-compensated initial seek ONLY when switching/starting direction (never spam re-seeks every wheel tick!)
+    if (switchingDir && vid.readyState >= 1 && !vid.seeking) {
       const err = Math.abs(vid.currentTime - targetVidT);
-      if (err > 0.32 && (now - mobLastSeekTs) > 260) {
+      if (err > 0.35) {
         mobLastSeekTs = now;
         mobSeekIssuedTs = now;
         mobLockPrevT = -1;
         const maxT = (isRev ? rDur : dur) - 0.14;
-        try { vid.currentTime = Math.max(0, Math.min(maxT, targetVidT + 0.10)); } catch (_) {}
+        const lead = Math.min(1.2, 0.10 + Math.abs(mobScrollVel) * 0.11);
+        try { vid.currentTime = Math.max(0, Math.min(maxT, targetVidT + lead)); } catch (_) {}
       }
     } else if (vid.readyState === 0) {
       try { vid.load(); } catch (_) {}
@@ -2682,8 +2695,8 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       }
     }
 
-    // Pre-initialize lightweight 3D Earth ONLY while calm/idle or actually entering Finale (NEVER mid-fast-scroll!)
-    if (!horizonEngine && ((p >= 0.91 && !isUserScrolling && mobScrubState === 'idle') || p >= 0.975)) {
+    // Pre-initialize lightweight 3D Earth ONLY while calm/idle near Sprout (p >= 0.88) or actually entering Finale (p >= 0.965)
+    if (!horizonEngine && ((p >= 0.88 && !isUserScrolling && mobScrubState === 'idle') || p >= 0.965)) {
       initHorizon3D();
     }
 
@@ -2730,9 +2743,9 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       }
     }
 
-    // High-speed flyby gate: while blasting/braking past chapters (>2.6x or Hyper-Warp), never wake skipped DOM/CSS chapters
-    // (eliminates 100-180ms Mars/Sun/Gargantua entry spikes during video re-seek -> locked 60fps flight, blooms cleanly <2.6x!)
-    const isFastFlyby = isHyperWarp || (!cinemaMode && Math.abs(mobScrollVel) > 2.6);
+    // High-speed flyby gate: while zipping fast past chapters (>4.8x), never wake skipped DOM/CSS chapters
+    // (normal 1x..4.8x scrolling wakes every chapter right on cue; fast 5x..8.5x zip stays locked 60fps!)
+    const isFastFlyby = !cinemaMode && Math.abs(mobScrollVel) > 4.8;
     for (let i = 0; i < sceneLayers.length; i++) {
       const l = sceneLayers[i];
       let nextState = finaleOpen ? 'past' : (p < l.start ? 'before' : p > l.end ? 'past' : 'active');
@@ -4020,9 +4033,10 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
                 const vidT = vid.currentTime;
                 const signedErr = vidT - nextExpectedT;
                 const resetToZero = vidT < 1.0 && nextExpectedT > 3.0;
-                if (resetToZero || signedErr < -1.15 || signedErr > 2.4) {
+                const lockTol = 1.35 + desiredRate * 0.18;
+                if (resetToZero || signedErr < -lockTol || signedErr > lockTol + 1.2) {
                   mobLockPrevT = -1;
-                  if ((now - mobLastSeekTs) > 950 && mobReseekAttempts < 3) {
+                  if ((now - mobLastSeekTs) > 800 && mobReseekAttempts < 3) {
                     const rtt = mobSeekIssuedTs > 0 ? Math.max(0.15, Math.min(1.4, (now - mobSeekIssuedTs) * 0.001)) : 0.25;
                     mobLastSeekTs = now;
                     mobSeekIssuedTs = now;
@@ -4030,7 +4044,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
                     const maxT = (isRev ? rDur : dur) - 0.14;
                     try { vid.currentTime = Math.max(0, Math.min(maxT, nextExpectedT + rtt * desiredRate * 0.50)); } catch (_) {}
                   }
-                } else if (Math.abs(signedErr) <= 1.25 && vid.readyState >= 3 && !vid.paused) {
+                } else if (Math.abs(signedErr) <= lockTol && vid.readyState >= 3 && !vid.paused) {
                   const maxStep = Math.max(1.8, desiredRate * 0.35);
                   if (mobLockPrevT >= 0 && vidT > mobLockPrevT + 0.008 && (vidT - mobLockPrevT) < maxStep) {
                     mobVideoSynced = true;
@@ -4203,7 +4217,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     }
     updateThemeAndHud(smoothProgress);
     updateScenes(smoothProgress, nowSec, dt);
-    const fastScrollNow = isHyperWarp || (!cinemaMode && Math.abs(mobScrollVel) > 2.6);
+    const fastScrollNow = !cinemaMode && Math.abs(mobScrollVel) > 4.2;
     if (!fastScrollNow) {
       updateQuantumRestoreAnim(dt);
       if (livingFX && livingFX.renderFX) livingFX.renderFX(dt, nowSec);
@@ -4240,29 +4254,8 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     requestAnimationFrame(tick);
   }
 
-  // Pre-warm lightweight 3D Planet Finale STRICTLY during idle (on desktop after 4.5s; on mobile lazily near Sprout p>=0.88 so mid-route scrolling stays 0-stutter!)
-  function scheduleHorizonPrewarm() {
-    const runPrewarm = () => {
-      if (horizonEngine || !horizonCanvas) return;
-      if (vw <= 768) return; // Mobile initializes cleanly & instantaneously (<25ms, 397KB 1K textures) at p>=0.91 or on Menu click!
-      const scrollingNow = isUserScrolling || (performance.now() - lastWheelTs) < 600;
-      if (cinemaMode || scrollingNow) {
-        setTimeout(scheduleHorizonPrewarm, 2600);
-        return;
-      }
-      initHorizon3D();
-      if (horizonEngine && horizonEngine.render) {
-        horizonEngine.render(0.016, 0, 0, 0);
-        if (window.__cinemaPerf) window.__cinemaPerf.horizonPrewarmed = true;
-      }
-    };
-    if (typeof window.requestIdleCallback === 'function') {
-      window.requestIdleCallback(runPrewarm, { timeout: 3000 });
-    } else {
-      setTimeout(runPrewarm, 2000);
-    }
-  }
-  setTimeout(scheduleHorizonPrewarm, 4500);
+  // Lazy 3D Planet Finale initialization: NEVER blindly freeze mid-page at t=4.5s!
+  // Initializes cleanly only when approaching Sprout (p>=0.88 idle), entering Finale (p>=0.965), or clicking "3D Горизонт".
 
   // Boot cleanly (apply ?wl=1 STRICTLY AFTER all drum/horizon/sound declarations so TDZ crash is impossible!)
   resizeAll();
