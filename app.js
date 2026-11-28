@@ -363,10 +363,22 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     }
   }
 
+  const ORIG_DOC_TITLE = document.title;
   function applyWhiteLabel(state) {
     isWhiteLabel = !!state;
     document.body.classList.toggle('is-wl', isWhiteLabel);
     document.body.dataset.wlMode = isWhiteLabel ? 'on' : 'off';
+    document.title = isWhiteLabel
+      ? 'Интерактивный Web Production · 3D и сайты на чистом коде'
+      : ORIG_DOC_TITLE;
+    document.querySelectorAll('.tg-card-link').forEach((link) => {
+      if (isWhiteLabel) {
+        if (!link.dataset.origHref && link.hasAttribute('href')) link.dataset.origHref = link.getAttribute('href');
+        link.removeAttribute('href');
+      } else if (link.dataset.origHref) {
+        link.setAttribute('href', link.dataset.origHref);
+      }
+    });
     document.querySelectorAll('[data-wl-swap]').forEach(el => {
       el.innerHTML = isWhiteLabel ? el.dataset.wlSwap : el.dataset.wlOrig;
       if (el.hasAttribute('data-quantum-title')) buildQuantumLetters(el);
