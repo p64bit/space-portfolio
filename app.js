@@ -10,7 +10,7 @@
    ========================================================================== */
 
 import { createCosmicHorizon } from './cosmic-horizon.js?v=102';
-import { initLivingFX } from './living-fx.js?v=102';
+import { initLivingFX } from './living-fx.js?v=103b';
 import { createLivingSceneRenderer } from './living-scene-shader.js?v=71';
 import { createSpaceSoundEngine } from './sound-engine.js?v=99';
 
@@ -186,6 +186,10 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
         ? 'Показать верхнее меню и HUD'
         : 'Скрыть верхний HUD (кнопки навигации и панели)';
     }
+    if (marsWlMirror) {
+      marsWlMirror.classList.toggle('is-on', isHudHidden);
+      marsWlMirror.setAttribute('aria-pressed', String(isHudHidden));
+    }
   }
   if (hudEyeToggle) {
     hudEyeToggle.addEventListener('click', () => {
@@ -349,10 +353,6 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     isWhiteLabel = !!state;
     document.body.classList.toggle('is-wl', isWhiteLabel);
     document.body.dataset.wlMode = isWhiteLabel ? 'on' : 'off';
-    if (marsWlMirror) {
-      marsWlMirror.setAttribute('aria-pressed', String(isWhiteLabel));
-      marsWlMirror.classList.toggle('is-on', isWhiteLabel);
-    }
     document.querySelectorAll('[data-wl-swap]').forEach(el => {
       el.innerHTML = isWhiteLabel ? el.dataset.wlSwap : el.dataset.wlOrig;
       if (el.hasAttribute('data-quantum-title')) buildQuantumLetters(el);
@@ -364,10 +364,11 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     updateHorizonCopy(hzIndex, true);
   }
 
+  // Mars Day/Night Toggle mirrors the topbar Eye button (hides top HUD menus cleanly — NEVER disables Telegram!)
   if (marsWlMirror) {
     marsWlMirror.addEventListener('click', () => {
-      applyWhiteLabel(!isWhiteLabel);
-      spaceSound.playSwitch(isWhiteLabel);
+      applyHudHidden(!isHudHidden);
+      spaceSound.playSwitch(isHudHidden);
     });
   }
   if (new URLSearchParams(location.search).get('wl') === '1') applyWhiteLabel(true);
@@ -378,8 +379,8 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   const frames = new Array(TOTAL_FRAMES);
   const frameRequested = new Uint8Array(TOTAL_FRAMES);
   const isAnchorFrame = new Uint8Array(TOTAL_FRAMES);
-  // Mark ~52 permanent keyframe anchors across the whole route + key chapter centers so distant jumps are ALWAYS instant!
-  for (let i = 0; i < TOTAL_FRAMES; i += 38) isAnchorFrame[i] = 1;
+  // Mark ~65 permanent keyframe anchors across the whole route + key chapter centers for 0ms fast-fling scrubbing!
+  for (let i = 0; i < TOTAL_FRAMES; i += 28) isAnchorFrame[i] = 1;
   isAnchorFrame[TOTAL_FRAMES - 1] = 1;
   [0.00, 0.12, 0.282, 0.362, 0.440, 0.538, 0.575, 0.605, 0.745, 0.905, 0.96, 0.99].forEach((cp) => {
     const ci = Math.max(0, Math.min(TOTAL_FRAMES - 1, Math.round(cp * (TOTAL_FRAMES - 1))));
@@ -532,6 +533,11 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     return null;
   }
 
+  let lastBlitImg = null;
+  let lastBlitZoomQ = -1;
+  let lastBlitLiftQ = -1;
+  let lastBlitWasSingle = false;
+
   function drawBlendedWebp(targetCtx, p, cw, ch, zoom = 1) {
     const fPos = Math.max(0, Math.min(maxFramesReady - 1, p * (maxFramesReady - 1)));
     const i0 = Math.floor(fPos);
@@ -540,18 +546,32 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     const img0 = findNearestLoaded(i0);
     if (!img0) return false;
 
+    const singleFast = isUserScrolling || (vw <= 768 && Math.abs(targetProgress - smoothProgress) > 0.004);
+    const zoomQ = Math.round(zoom * 1000);
+    const liftQ = Math.round(getMobAstronautLift(p) * 1000);
+    // Zero-cost dedupe during fast mobile fling: if the nearest anchor bitmap hasn't changed, skip full-screen canvas blit!
+    if (singleFast && targetCtx === ctx && lastBlitWasSingle && img0 === lastBlitImg && zoomQ === lastBlitZoomQ && liftQ === lastBlitLiftQ) {
+      return true;
+    }
+
     const m = getCoverMetrics(img0.naturalWidth, img0.naturalHeight, cw, ch, zoom, p);
     targetCtx.globalAlpha = 1;
     targetCtx.drawImage(img0, m.dx, m.dy, m.dw, m.dh);
 
-    if (frac > 0.008 && i1 !== i0) {
+    if (!singleFast && frac > 0.008 && i1 !== i0) {
       const img1 = findNearestLoaded(i1);
-      if (img1) {
+      if (img1 && img1 !== img0) {
         const smoothA = frac * frac * (3 - 2 * frac);
         targetCtx.globalAlpha = smoothA;
         targetCtx.drawImage(img1, m.dx, m.dy, m.dw, m.dh);
         targetCtx.globalAlpha = 1;
       }
+    }
+    if (targetCtx === ctx) {
+      lastBlitImg = img0;
+      lastBlitZoomQ = zoomQ;
+      lastBlitLiftQ = liftQ;
+      lastBlitWasSingle = singleFast;
     }
     return true;
   }
@@ -566,8 +586,8 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     return false;
   }
 
-  // Unified 10-Mode GPU WebGL Dual-Phase Flow-Map Cinemagraph Engine (ALL journey objects stay alive at 60 FPS!)
-  const livingRenderer = createLivingSceneRenderer();
+  // Unified 10-Mode GPU WebGL Dual-Phase Flow-Map Cinemagraph Engine (Desktop ONLY: keeps mobile to 1 WebGL context & 0 texImage2D scroll hitches!)
+  const livingRenderer = (typeof window !== 'undefined' && window.innerWidth <= 768) ? null : createLivingSceneRenderer();
 
   function drawLivingSceneFlow(targetCtx, p, cw, ch, zoom, nowSec) {
     if (!livingRenderer || !livingRenderer.isActive(p)) return drawBlendedWebp(targetCtx, p, cw, ch, zoom);
@@ -1097,17 +1117,29 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   window.__cinemaPerf = { ramReady: false, ramPct: 0, blobAttached: false, horizonPrewarmed: false };
   setTimeout(startCinemaRamPrefetch, 2400);
 
+  let cachedMaxScroll = 1;
+  function refreshMaxScroll() {
+    cachedMaxScroll = Math.max(1, (scrollSpace ? scrollSpace.offsetHeight : 20000) - window.innerHeight);
+    return cachedMaxScroll;
+  }
+  function getMaxScroll() {
+    return cachedMaxScroll;
+  }
+
   function resizeAll() {
     vw = window.innerWidth;
     vh = window.innerHeight;
     dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const canvasDpr = vw <= 768 ? Math.min(dpr, 1.25) : Math.min(dpr, 1.5);
+    // 1.0x logical canvas on mobile cuts pixel fill-rate by 36% during fast thumb flings while keeping crisp 720p video!
+    const canvasDpr = vw <= 768 ? 1.0 : Math.min(dpr, 1.5);
     videoCanvas.width = Math.round(vw * canvasDpr);
     videoCanvas.height = Math.round(vh * canvasDpr);
     glitchCanvas.width = videoCanvas.width;
     glitchCanvas.height = videoCanvas.height;
+    refreshMaxScroll();
+    lastBlitImg = null;
     if (fxCanvas) {
-      const fxDpr = Math.min(dpr, 1.25);
+      const fxDpr = vw <= 768 ? 1.0 : Math.min(dpr, 1.25);
       fxCanvas.width = Math.round(vw * fxDpr);
       fxCanvas.height = Math.round(vh * fxDpr);
     }
@@ -1119,8 +1151,10 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     drawFrameForProgress(smoothProgress, 1.0, performance.now() * 0.001);
     updateNavSlider();
     if (typeof renderRicoDial === 'function') renderRicoDial();
+    if (typeof updateAsteroidCenteredCard === 'function') updateAsteroidCenteredCard();
   }
   window.addEventListener('resize', resizeAll);
+  window.addEventListener('orientationchange', () => setTimeout(resizeAll, 120), { passive: true });
   if (document.fonts && document.fonts.ready) {
     document.fonts.ready.then(() => quantumAnimItems.forEach(it => { it.measured = false; })).catch(() => {});
   }
@@ -1130,9 +1164,6 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   //    - 100% faithful to user scroll: glides silky-smooth & stops cleanly where you stop!
   //    - Zero unwanted auto-slow / auto-resume takeover (Cinema 60fps button handles hands-free playback)
   // ========================================================================
-  function getMaxScroll() {
-    return Math.max(1, scrollSpace.offsetHeight - window.innerHeight);
-  }
 
   // Smooth Lenis-Style Inertial Wheel Scrubbing
   // (Drum spins ONLY via Left-Mouse-Button drag/swipe or direct click — never hijacks page wheel scroll!)
@@ -1483,15 +1514,48 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   if (mcasePrev) mcasePrev.addEventListener('click', () => { setMobileCase(mobileCaseIdx - 1); spaceSound.playClick(0.95); });
   if (mcaseNext) mcaseNext.addEventListener('click', () => { setMobileCase(mobileCaseIdx + 1); spaceSound.playClick(1.06); });
 
-  // Mobile Chapter 02 Asteroid: sync 3-dot progress indicator with horizontal snap carousel
+  // Mobile Chapter 02 Asteroid: highlight the card CURRENTLY CENTERED on screen (NEVER stuck on previously tapped card!)
   const asteroidCardsStrip = document.querySelector('#sceneAbout .chroma-cards');
+  const asteroidMobCards = asteroidCardsStrip ? Array.from(asteroidCardsStrip.querySelectorAll('.chroma-tile')) : [];
   const asteroidMobDots = Array.from(document.querySelectorAll('#asteroidMobDots span'));
-  if (asteroidCardsStrip && asteroidMobDots.length) {
+  let asteroidScrollRaf = 0;
+
+  function updateAsteroidCenteredCard() {
+    if (!asteroidCardsStrip || !asteroidMobCards.length) return;
+    if (vw > 768) {
+      asteroidMobCards.forEach((c) => c.classList.remove('is-mob-centered'));
+      return;
+    }
+    const stripCenter = asteroidCardsStrip.scrollLeft + asteroidCardsStrip.clientWidth * 0.5;
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < asteroidMobCards.length; i++) {
+      const card = asteroidMobCards[i];
+      const cardCenter = card.offsetLeft + card.offsetWidth * 0.5;
+      const dist = Math.abs(cardCenter - stripCenter);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = i;
+      }
+    }
+    for (let i = 0; i < asteroidMobCards.length; i++) {
+      const isCentered = i === bestIdx;
+      asteroidMobCards[i].classList.toggle('is-mob-centered', isCentered);
+      asteroidMobCards[i].classList.remove('is-hovered');
+    }
+    asteroidCardsStrip.classList.remove('has-hover');
+    asteroidMobDots.forEach((d, i) => d.classList.toggle('is-active', i === bestIdx));
+  }
+
+  if (asteroidCardsStrip && asteroidMobCards.length) {
     asteroidCardsStrip.addEventListener('scroll', () => {
-      const w = Math.max(1, asteroidCardsStrip.scrollWidth - asteroidCardsStrip.clientWidth);
-      const idx = Math.round((asteroidCardsStrip.scrollLeft / w) * (asteroidMobDots.length - 1));
-      asteroidMobDots.forEach((d, i) => d.classList.toggle('is-active', i === idx));
+      if (asteroidScrollRaf) return;
+      asteroidScrollRaf = requestAnimationFrame(() => {
+        asteroidScrollRaf = 0;
+        updateAsteroidCenteredCard();
+      });
     }, { passive: true });
+    updateAsteroidCenteredCard();
   }
 
   // Mobile Chapter 05 Gargantua: Expandable Apple Bottom Sheet (Peek -> Full Calculator with Tick-Ruler, Sparkline & Calendar)
@@ -1753,15 +1817,19 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   const cloudMatchVeil = document.getElementById('cloudMatchVeil');
   const horizonUiEl = horizonFinale ? horizonFinale.querySelector('.horizon-ui') : null;
   let finaleEnterAnim = 1.0;
+  let lastCanvasTransform = '';
+  let lastVeilOpacityStr = '';
+  let lastHorizonUiStr = '';
+  let lastHorizonVisMode = '';
 
   function updateScenes(p, nowSec, dt = 0.016) {
     if (!cinemaMode || bhCanvasOverlayOnCinema) {
-      if (p < 0.988) {
-        const bx = -smoothMX * 7.0;
-        const by = -smoothMY * 4.5;
-        videoCanvas.style.transform = `translate3d(${bx.toFixed(1)}px, ${by.toFixed(1)}px, 0) scale(1.024)`;
-      } else {
-        videoCanvas.style.transform = 'none';
+      const nextT = (vw > 768 && p < 0.988)
+        ? `translate3d(${(-smoothMX * 7.0).toFixed(1)}px, ${(-smoothMY * 4.5).toFixed(1)}px, 0) scale(1.024)`
+        : 'none';
+      if (nextT !== lastCanvasTransform) {
+        lastCanvasTransform = nextT;
+        videoCanvas.style.transform = nextT;
       }
     }
 
@@ -1778,7 +1846,11 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     if (cloudMatchVeil) {
       const veilU = Math.max(0, Math.min(1, (p - 0.979) / 0.015));
       const veilAlpha = (p > 0.979 && p < 0.994) ? Math.sin(veilU * Math.PI) * 0.72 : 0;
-      cloudMatchVeil.style.opacity = veilAlpha.toFixed(3);
+      const veilStr = veilAlpha.toFixed(3);
+      if (veilStr !== lastVeilOpacityStr) {
+        lastVeilOpacityStr = veilStr;
+        cloudMatchVeil.style.opacity = veilStr;
+      }
     }
 
     if (finaleOpen !== horizonFinale.classList.contains('is-open')) {
@@ -1824,25 +1896,29 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     }
 
     const canvasFade = smoothstep(0.980, 0.991, p);
-    if (canvasFade > 0.005 && !finaleOpen) {
-      horizonFinale.style.visibility = 'visible';
-      horizonFinale.style.opacity = canvasFade.toFixed(3);
-      horizonFinale.style.transform = 'none';
-    } else if (finaleOpen) {
-      horizonFinale.style.visibility = '';
-      horizonFinale.style.opacity = '';
-      horizonFinale.style.transform = '';
-    } else {
-      horizonFinale.style.visibility = '';
-      horizonFinale.style.opacity = '';
-      horizonFinale.style.transform = '';
+    const visMode = (canvasFade > 0.005 && !finaleOpen) ? `fade_${canvasFade.toFixed(3)}` : (finaleOpen ? 'open' : 'idle');
+    if (visMode !== lastHorizonVisMode) {
+      lastHorizonVisMode = visMode;
+      if (canvasFade > 0.005 && !finaleOpen) {
+        horizonFinale.style.visibility = 'visible';
+        horizonFinale.style.opacity = canvasFade.toFixed(3);
+        horizonFinale.style.transform = 'none';
+      } else {
+        horizonFinale.style.visibility = '';
+        horizonFinale.style.opacity = '';
+        horizonFinale.style.transform = '';
+      }
     }
 
     // Reveal 3D Finale UI copy & tabs gracefully AFTER 3D Earth completes its match-cut glide
     if (horizonUiEl) {
       const uiFade = finaleOpen ? smoothstep(0.38, 0.94, effectiveEnterT) : 0;
-      horizonUiEl.style.opacity = uiFade.toFixed(3);
-      horizonUiEl.style.transform = `translateY(${((1 - uiFade) * 14).toFixed(1)}px)`;
+      const uiKey = uiFade.toFixed(3);
+      if (uiKey !== lastHorizonUiStr) {
+        lastHorizonUiStr = uiKey;
+        horizonUiEl.style.opacity = uiKey;
+        horizonUiEl.style.transform = `translateY(${((1 - uiFade) * 14).toFixed(1)}px)`;
+      }
     }
 
     for (let i = 0; i < sceneLayers.length; i++) {
@@ -2238,6 +2314,10 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     }
   }
 
+  let dialSwipeZoom = 0;            // 0..1 smooth iPhone-loupe zoom while dragging/swiping the radial drum!
+  let dialPendingSceneCommit = false; // Defers Black Hole background switch until user RELEASES & wheel snaps!
+  let dialCommittedStageIdx = 0;
+
   function renderRicoDial() {
     const n = DRUM_ITEMS.length;
     const activeIdx = wrapDialIdx(dialPos);
@@ -2247,13 +2327,29 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       syncRulerToDrum();
       fireDialLockJuice();
       spaceSound.playDialTick(dialVel);
-      triggerBlackHoleStage(activeIdx, cueTriggerFlag);
-      cueTriggerFlag = false;
+      if (cueTriggerFlag) {
+        // Automated Cinema 60fps timeline cue: trigger immediately!
+        cueTriggerFlag = false;
+        dialPendingSceneCommit = false;
+        dialCommittedStageIdx = activeIdx;
+        triggerBlackHoleStage(activeIdx, true);
+      } else if (dialDragging || dialPendingSceneCommit) {
+        // User is actively swiping/coasting the drum -> keep background ROCK-STEADY until release & snap!
+        dialPendingSceneCommit = true;
+      } else {
+        dialCommittedStageIdx = activeIdx;
+        triggerBlackHoleStage(activeIdx, false);
+      }
     }
 
     const velTilt = Math.max(-6.5, Math.min(6.5, dialVel * 0.58));
     const popVal = Math.max(0, dialPop);
+    const zoomVal = Math.max(0, Math.min(1, dialSwipeZoom));
     const isMobDial = vw <= 768;
+
+    if (w06Drum) {
+      w06Drum.style.setProperty('--dial-zoom', zoomVal.toFixed(3));
+    }
 
     w06Nodes.forEach((node, i) => {
       let d = ((i - dialPos) % n + n) % n;
@@ -2261,17 +2357,17 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       const abs = Math.abs(d);
       const focus = Math.max(0, 1 - abs * 2.0); // 1.0 dead-center, 0.0 at >= 0.5 away
 
-      // Juicy in-the-moment Pop-Zoom (Desktop + Compact Upper Curved Mobile Radial Drum!)
+      // iPhone-Picker Loupe Magnifier: active pill scales up generously when swiping so thumb-aiming is effortless!
       const scale = isMobDial
-        ? (0.78 + focus * 0.22 + focus * popVal * 0.10)
-        : (0.85 + focus * 0.27 + focus * popVal * 0.16);
-      const angleDeg = d * (isMobDial ? 8.0 : 11.2) + velTilt * (1 - focus * 0.6);
+        ? (0.78 + zoomVal * 0.06 + focus * (0.22 + zoomVal * 0.24) + focus * popVal * 0.10)
+        : (0.85 + zoomVal * 0.05 + focus * (0.27 + zoomVal * 0.18) + focus * popVal * 0.16);
+      const angleDeg = d * (isMobDial ? (8.0 - zoomVal * 1.5) : 11.2) + velTilt * (1 - focus * 0.6);
       const arcX = isMobDial
-        ? Math.min(34, abs * abs * 7.5) - focus * (2 + popVal * 3)
-        : Math.min(76, abs * abs * 14.5) - focus * (4 + popVal * 6);
-      const arcY = d * (isMobDial ? 28 : 49);
-      const blurPx = Math.min(isMobDial ? 1.8 : 4.2, Math.pow(abs, 1.55) * 0.40);
-      const opacity = Math.max(0, Math.min(1, 1 - Math.pow(abs / (isMobDial ? 1.75 : 2.55), 1.55)));
+        ? Math.min(34, abs * abs * 7.5) - focus * (2 + zoomVal * 4 + popVal * 3)
+        : Math.min(76, abs * abs * 14.5) - focus * (4 + zoomVal * 5 + popVal * 6);
+      const arcY = d * (isMobDial ? (28 + zoomVal * 12) : (49 + zoomVal * 9));
+      const blurPx = Math.min(isMobDial ? 1.8 : 4.2, Math.pow(abs, 1.55) * 0.40 * (1 - zoomVal * 0.45));
+      const opacity = Math.max(0, Math.min(1, 1 - Math.pow(abs / (isMobDial ? (1.75 + zoomVal * 0.35) : 2.55), 1.55)));
 
       node.style.transform = `translate3d(${arcX.toFixed(1)}px, calc(-50% + ${arcY.toFixed(1)}px), 0) rotate(${angleDeg.toFixed(2)}deg) scale(${scale.toFixed(3)})`;
       node.style.filter = (!cinemaMode && blurPx > 0.05) ? `blur(${blurPx.toFixed(2)}px)` : 'none';
@@ -2280,7 +2376,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       node.style.zIndex = String(Math.max(1, 18 - Math.round(abs * 4)));
       const isCur = i === activeIdx && abs < 0.48;
       node.classList.toggle('is-cur', isCur);
-      node.classList.toggle('is-popping', isCur && popVal > 0.18);
+      node.classList.toggle('is-popping', isCur && (popVal > 0.18 || zoomVal > 0.35));
 
       const pEl = node.querySelector('[data-w06-p]');
       if (pEl) pEl.style.display = isWhiteLabel ? 'none' : '';
@@ -2288,7 +2384,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
 
     if (ricoTicksSvg) {
       const frac = dialPos - Math.round(dialPos);
-      const stretchY = 1 + Math.min(0.14, Math.abs(dialVel) * 0.014 + popVal * 0.06);
+      const stretchY = 1 + Math.min(0.20, Math.abs(dialVel) * 0.014 + popVal * 0.06 + zoomVal * 0.12);
       ricoTicksSvg.style.transform = `translateY(${(-frac * (isMobDial ? 16 : 22)).toFixed(1)}px) scaleY(${stretchY.toFixed(3)})`;
     }
 
@@ -2301,6 +2397,16 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
 
   function updateDialPhysics(dt) {
     let needsRender = false;
+
+    // Smooth iPhone-loupe zoom spring: inflates while swiping/holding drum, relaxes cleanly on release!
+    const targetZoom = dialDragging ? 1 : 0;
+    if (Math.abs(targetZoom - dialSwipeZoom) > 0.004) {
+      dialSwipeZoom += (targetZoom - dialSwipeZoom) * Math.min(1, dt * (dialDragging ? 13.5 : 8.5));
+      needsRender = true;
+    } else if (dialSwipeZoom !== targetZoom) {
+      dialSwipeZoom = targetZoom;
+      needsRender = true;
+    }
 
     // Step elastic Pop-Zoom bounce spring on active service pill
     if (Math.abs(dialPop) > 0.002 || Math.abs(dialPopVel) > 0.01) {
@@ -2342,6 +2448,26 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
           dialTargetPos = nearest;
           dialHasTarget = true;
           needsRender = true;
+        }
+      }
+
+      // Deferred Black Hole Scene Commit: fires ONCE cleanly AFTER user releases drum & detent locks onto final tariff!
+      if (dialPendingSceneCommit && dialHasTarget) {
+        const rem = Math.abs(dialTargetPos - dialPos);
+        if (rem < 0.16 && Math.abs(dialVel) < 2.2) {
+          const finalIdx = wrapDialIdx(dialTargetPos);
+          dialPendingSceneCommit = false;
+          if (finalIdx !== dialCommittedStageIdx) {
+            dialCommittedStageIdx = finalIdx;
+            triggerBlackHoleStage(finalIdx, false);
+          }
+        }
+      } else if (dialPendingSceneCommit && !dialHasTarget && Math.abs(dialVel) < 0.05) {
+        const finalIdx = wrapDialIdx(dialPos);
+        dialPendingSceneCommit = false;
+        if (finalIdx !== dialCommittedStageIdx) {
+          dialCommittedStageIdx = finalIdx;
+          triggerBlackHoleStage(finalIdx, false);
         }
       }
     }
@@ -2400,6 +2526,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       dialDragging = false;
       dialCaptured = false;
       w06Drum.classList.remove('is-dragging');
+      dialPendingSceneCommit = true;
       if (dialDragDist <= 6) {
         if (dialDownItemIdx >= 0) {
           spinDialToIndex(dialDownItemIdx, true);
@@ -2923,12 +3050,20 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
         targetProgress = cinemaFracToP(Math.max(0, Math.min(1, window.scrollY / getMaxScroll())));
       }
       const prevMobP = smoothProgress;
-      smoothProgress += (targetProgress - smoothProgress) * Math.min(1, dt * 10);
-      if (Math.abs(targetProgress - smoothProgress) < 0.00025) {
+      const gapP = Math.abs(targetProgress - smoothProgress);
+      const mobSpeed = gapP / Math.max(0.008, dt);
+      // Fast-fling responsiveness: track native iOS momentum smoothly without heavy lag or WebP fetch spam!
+      smoothProgress += (targetProgress - smoothProgress) * Math.min(1, dt * (gapP > 0.025 ? 16 : 11));
+      if (gapP < 0.00025) {
         if (prevMobP !== targetProgress) scheduleHiddenVideoPreSeek(targetProgress);
         smoothProgress = targetProgress;
       }
-      ensureFramesAroundP(smoothProgress);
+      // VELOCITY-GATED ZERO-ALLOCATION FAST FLING:
+      // While flinging fast, render 100% from 65 in-RAM pre-decoded anchors (ZERO stale new Image() spam!).
+      // The millisecond the thumb slows down, fetch the exact 3 local HD frames cleanly!
+      if (mobSpeed < 0.08 && gapP < 0.014) {
+        ensureFramesAroundP(smoothProgress);
+      }
     }
 
     // Fast-scroll GPU fast-path: skips heavy WebGL cinemagraph & ambient dust while actively scrubbing -> silky 60fps scroll!

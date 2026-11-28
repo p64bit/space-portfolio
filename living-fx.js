@@ -1184,6 +1184,19 @@ export function initLivingFX({ fxCanvas, heroFxCanvas, heroLivingWord, getState 
   }
 
   function enterAliveCard(card, clientX, clientY) {
+    // On mobile / touch viewports NEVER apply sticky hover-dimming (.is-hovered / .has-hover) so carousel swipe stays crisp!
+    const isFine = Boolean(fineMql && fineMql.matches);
+    if (vw <= 768 || !isFine) {
+      if (activeAliveCard) {
+        activeAliveCard.classList.remove('is-hovered');
+        activeAliveCard = null;
+      }
+      if (activeAliveGroup) {
+        applySiblingRecoil(activeAliveGroup, null);
+        activeAliveGroup = null;
+      }
+      return;
+    }
     if (activeAliveCard === card) return;
 
     // Cleanly exit previous card
@@ -1668,9 +1681,11 @@ export function initLivingFX({ fxCanvas, heroFxCanvas, heroLivingWord, getState 
       applyCursorTheme(activeThemeKey);
     }
 
-    // Update Custom 3D Space-Probe Cursor & Alive Card 3D Physics
-    updateCursorPhysics(safeDt, performance.now());
-    updateAliveCards(safeDt, safeNowSec);
+    // Update Custom 3D Space-Probe Cursor & Alive Card 3D Physics (Desktop pointer: fine ONLY -> 0ms overhead on mobile!)
+    if (vw > 768 && fineMql && fineMql.matches) {
+      updateCursorPhysics(safeDt, performance.now());
+      updateAliveCards(safeDt, safeNowSec);
+    }
 
     // Render #fxCanvas: skip ambient dust redraws during Кино 60fps, mobile portrait, 3D Horizon, or active scrolling -> ZERO 60Hz 2D upload overhead!
     if (fxCtx && resolvedFxCanvas) {
