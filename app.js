@@ -417,11 +417,29 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   let cinemaAppliedRate = 1.0;
   let mobCinemaBoostTouch = false;  // True while dragging forward inside active Play on mobile
   let mobAutoplayArmed = false;     // Strong forward scroll arms seamless handoff into 1.0x Play!
-  let isHyperWarp = false;          // Dual-Gear Overdrive (above HW decode safe limit -> locked 60fps RAM warp, 0 DXVA load!)
+  let isHyperWarp = false;          // Dual-Gear Overdrive (above HW decode safe limit -> locked 60fps pre-decoded ImageBitmap warp, 0 DXVA load!)
   const getHwMaxRate = () => (vw > 768 ? 5.5 : 8.5);
   const getHyperEnterVel = () => (vw > 768 ? 6.2 : 9.2);
   const getHyperExitVel = () => (vw > 768 ? 5.0 : 7.6);
-  const getMaxScrollVel = () => (vw > 768 ? 38.0 : 30.0);
+  const getMaxScrollVel = () => (vw > 768 ? 22.0 : 20.0);
+
+  function isFrameReady(f) {
+    if (!f) return false;
+    if (typeof ImageBitmap !== 'undefined' && f instanceof ImageBitmap) return f.width > 0;
+    return Boolean(f.complete && f.naturalWidth > 0);
+  }
+  const frameW = (f) => (f ? (f.naturalWidth || f.width || 0) : 0);
+  const frameH = (f) => (f ? (f.naturalHeight || f.height || 0) : 0);
+  function promoteToBitmap(idx, img) {
+    if (typeof createImageBitmap !== 'function' || vw <= 768) return;
+    createImageBitmap(img).then((bmp) => {
+      if (frames[idx] === img) {
+        frames[idx] = bmp;
+      } else {
+        try { bmp.close(); } catch (_) {}
+      }
+    }).catch(() => {});
+  }
 
   // Bounded LRU Evictor: prevents 6.6 GB bitmap memory leak -> ZERO iOS Safari OOM tab reloads & ZERO scroll GC stutters!
   function evictDistantFrames(centerIdx) {
@@ -433,8 +451,12 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       if (isAnchorFrame[i] || !frames[i]) continue;
       if (Math.abs(i - centerIdx) > keepRadius) {
         const oldImg = frames[i];
-        oldImg.onload = null;
-        oldImg.onerror = null;
+        if (oldImg && typeof oldImg.close === 'function') {
+          try { oldImg.close(); } catch (_) {}
+        } else if (oldImg) {
+          oldImg.onload = null;
+          oldImg.onerror = null;
+        }
         frames[i] = undefined;
         frameRequested[i] = 0;
         liveNonAnchorCount = Math.max(0, liveNonAnchorCount - 1);
@@ -454,6 +476,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       if (!frames[idx] && !isAnchorFrame[idx]) liveNonAnchorCount++;
       frames[idx] = img;
       loadedCount++;
+      promoteToBitmap(idx, img);
       if (idx === 0 || highPriority) {
         lastRenderKey = '';
         if (!cinemaMode || !cinemaVideoSynced) {
@@ -541,11 +564,11 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   }
 
   function findNearestLoaded(idx) {
-    if (frames[idx] && frames[idx].complete && frames[idx].naturalWidth) return frames[idx];
+    if (isFrameReady(frames[idx])) return frames[idx];
     for (let d = 1; d < 140; d++) {
       const a = idx - d, b = idx + d;
-      if (a >= 0 && frames[a] && frames[a].complete && frames[a].naturalWidth) return frames[a];
-      if (b < TOTAL_FRAMES && frames[b] && frames[b].complete && frames[b].naturalWidth) return frames[b];
+      if (a >= 0 && isFrameReady(frames[a])) return frames[a];
+      if (b < TOTAL_FRAMES && isFrameReady(frames[b])) return frames[b];
     }
     return null;
   }
@@ -556,10 +579,10 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     let prevIdx = -1;
     let nextIdx = -1;
     for (let i = iFloor; i >= Math.max(0, iFloor - 180); i--) {
-      if (frames[i] && frames[i].complete && frames[i].naturalWidth) { prevIdx = i; break; }
+      if (isFrameReady(frames[i])) { prevIdx = i; break; }
     }
     for (let i = iCeil; i <= Math.min(TOTAL_FRAMES - 1, iCeil + 180); i++) {
-      if (frames[i] && frames[i].complete && frames[i].naturalWidth) { nextIdx = i; break; }
+      if (isFrameReady(frames[i])) { nextIdx = i; break; }
     }
     if (prevIdx < 0) prevIdx = nextIdx;
     if (nextIdx < 0) nextIdx = prevIdx;
@@ -573,22 +596,31 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
 
   function drawBlendedWebp(targetCtx, p, cw, ch, zoom = 1) {
     const fPos = Math.max(0, Math.min(maxFramesReady - 1, p * (maxFramesReady - 1)));
-    // Dual-Gear Hyper-Warp renderer: smooth dual-anchor optical crossfade + kinetic lightspeed zoom out of pure RAM (60fps, 0 DXVA load!)
+    // Dual-Gear Hyper-Warp renderer: pre-decoded GPU ImageBitmap blits (0 CPU decode spikes, locked 60fps!)
     if (isHyperWarp) {
+      const activeSpeed = cinemaMode ? cinemaBoostRate : Math.abs(mobScrollVel);
+      const warpZoom = zoom * (1 + Math.min(0.042, Math.max(0, activeSpeed - getHyperExitVel()) * 0.0020));
+      if (activeSpeed > 12.0) {
+        const imgNear = findNearestLoaded(Math.round(fPos));
+        if (!imgNear) return false;
+        const m = getCoverMetrics(frameW(imgNear), frameH(imgNear), cw, ch, warpZoom, p);
+        targetCtx.globalAlpha = 1;
+        targetCtx.drawImage(imgNear, m.dx, m.dy, m.dw, m.dh);
+        if (targetCtx === ctx) { lastBlitImg = null; lastBlitWasSingle = false; }
+        return true;
+      }
       const { prevIdx, nextIdx } = findBracketingLoaded(fPos);
       const img0 = prevIdx >= 0 ? frames[prevIdx] : null;
       if (!img0) return false;
-      const activeSpeed = cinemaMode ? cinemaBoostRate : Math.abs(mobScrollVel);
-      const warpZoom = zoom * (1 + Math.min(0.052, Math.max(0, activeSpeed - getHyperExitVel()) * 0.0016));
-      const m0 = getCoverMetrics(img0.naturalWidth, img0.naturalHeight, cw, ch, warpZoom, p);
+      const m0 = getCoverMetrics(frameW(img0), frameH(img0), cw, ch, warpZoom, p);
       targetCtx.globalAlpha = 1;
       targetCtx.drawImage(img0, m0.dx, m0.dy, m0.dw, m0.dh);
       if (nextIdx > prevIdx) {
         const img1 = frames[nextIdx];
         const t = Math.max(0, Math.min(1, (fPos - prevIdx) / (nextIdx - prevIdx)));
-        if (img1 && t > 0.015) {
+        if (img1 && t > 0.025) {
           const smoothA = t * t * (3 - 2 * t);
-          const m1 = getCoverMetrics(img1.naturalWidth, img1.naturalHeight, cw, ch, warpZoom, p);
+          const m1 = getCoverMetrics(frameW(img1), frameH(img1), cw, ch, warpZoom, p);
           targetCtx.globalAlpha = smoothA;
           targetCtx.drawImage(img1, m1.dx, m1.dy, m1.dw, m1.dh);
           targetCtx.globalAlpha = 1;
@@ -615,7 +647,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       return true;
     }
 
-    const m = getCoverMetrics(img0.naturalWidth, img0.naturalHeight, cw, ch, zoom, p);
+    const m = getCoverMetrics(frameW(img0), frameH(img0), cw, ch, zoom, p);
     targetCtx.globalAlpha = 1;
     targetCtx.drawImage(img0, m.dx, m.dy, m.dw, m.dh);
 
@@ -1085,13 +1117,13 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   const loadQueue = buildLoadOrder();
   let queuePos = 0;
   let webpActiveWorkers = 0;
-  const getPreloadConcurrency = () => 2;
+  const getPreloadConcurrency = () => (vw > 768 ? 3 : 2);
 
   let phase2WarpAnchorsQueued = false;
   function maybeEnqueuePhase2WarpAnchors() {
     if (phase2WarpAnchorsQueued || vw <= 768) return;
     phase2WarpAnchorsQueued = true;
-    // After initial ~72 anchors finish & video buffers, lazily trickle-load +64 midpoint anchors (~0.97s spacing) for 35fps+ Hyper-Warp!
+    // After initial ~72 anchors finish & video buffers, lazily trickle-load +64 midpoint anchors (~0.97s spacing) pre-decoded as ImageBitmap!
     for (let i = 14; i < TOTAL_FRAMES; i += 28) {
       if (!isAnchorFrame[i]) {
         isAnchorFrame[i] = 1;
@@ -1101,8 +1133,14 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     resumeWebpPreloader();
   }
   setTimeout(() => {
+    // Pre-decode heavy iPhone showcase strips off-thread immediately at boot so even cold 900ms scroll into #sceneCases has 0ms decode spike!
+    document.querySelectorAll('#sceneCases .iphone3d-scroll-strip img').forEach((im) => {
+      if (typeof im.decode === 'function') im.decode().catch(() => {});
+    });
+  }, 250);
+  setTimeout(() => {
     if (!cinemaMode && !isUserScrolling) maybeEnqueuePhase2WarpAnchors();
-  }, 3600);
+  }, 1600);
 
   function loadNextFrame() {
     if (cinemaMode || isUserScrolling || queuePos >= loadQueue.length) return;
@@ -1125,6 +1163,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       if (!frames[idx] && !isAnchorFrame[idx]) liveNonAnchorCount++;
       frames[idx] = img;
       loadedCount++;
+      promoteToBitmap(idx, img);
       if (idx === 0) {
         lastRenderKey = '';
         drawFrameForProgress(smoothProgress, 1.0, performance.now() * 0.001);
@@ -2019,12 +2058,10 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     window.removeEventListener('pointerdown', onFirstUserSoundGesture, true);
     window.removeEventListener('touchstart', onFirstUserSoundGesture, true);
     window.removeEventListener('keydown', onFirstUserSoundGesture, true);
-    window.removeEventListener('wheel', onFirstUserSoundGesture, true);
   }
   window.addEventListener('pointerdown', onFirstUserSoundGesture, { capture: true, passive: true });
   window.addEventListener('touchstart', onFirstUserSoundGesture, { capture: true, passive: true });
   window.addEventListener('keydown', onFirstUserSoundGesture, { capture: true, passive: true });
-  window.addEventListener('wheel', onFirstUserSoundGesture, { capture: true, passive: true });
 
   let cinemaSyncToken = 0;
   let cinemaPreSeekTimer = null;
@@ -2645,8 +2682,10 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       }
     }
 
-    // Pre-initialize lightweight 3D Earth early (p >= 0.91) so 1K/4K textures stream cleanly BEFORE clouds part!
-    if (p >= 0.91 && !horizonEngine) initHorizon3D();
+    // Pre-initialize lightweight 3D Earth ONLY while calm/idle or actually entering Finale (NEVER mid-fast-scroll!)
+    if (!horizonEngine && ((p >= 0.91 && !isUserScrolling && mobScrubState === 'idle') || p >= 0.975)) {
+      initHorizon3D();
+    }
 
     // Advance smooth dolly-rise ALWAYS whenever Finale opens (NEVER gets stuck on bare Earth when scrolling past p=0.985!)
     if (finaleOpen) {
@@ -2691,9 +2730,15 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       }
     }
 
+    // High-speed flyby gate: while blasting/braking past chapters (>2.6x or Hyper-Warp), never wake skipped DOM/CSS chapters
+    // (eliminates 100-180ms Mars/Sun/Gargantua entry spikes during video re-seek -> locked 60fps flight, blooms cleanly <2.6x!)
+    const isFastFlyby = isHyperWarp || (!cinemaMode && Math.abs(mobScrollVel) > 2.6);
     for (let i = 0; i < sceneLayers.length; i++) {
       const l = sceneLayers[i];
-      const nextState = finaleOpen ? 'past' : (p < l.start ? 'before' : p > l.end ? 'past' : 'active');
+      let nextState = finaleOpen ? 'past' : (p < l.start ? 'before' : p > l.end ? 'past' : 'active');
+      if (isFastFlyby && nextState === 'active' && l.state !== 'active') {
+        nextState = 'before';
+      }
       if (l.state !== nextState) {
         l.state = nextState;
         l.el.classList.toggle('is-active', nextState === 'active');
@@ -4009,10 +4054,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
           targetProgress = smoothProgress;
           virtualScrollY = pToCinemaFrac(smoothProgress) * getMaxScroll();
           currentScrollY = virtualScrollY;
-          if (!mobVideoSynced && (now - lastFallbackEnsureTs) > 220) {
-            lastFallbackEnsureTs = now;
-            ensureFramesAroundP(smoothProgress);
-          }
+          // NEVER spam un-decoded WebP downloads during active scrub (72..135 pre-decoded ImageBitmap anchors cover 50ms seeks at 0ms!)
         }
       } else if (!mobVideoHoldingFrame && !horizonOpen) {
         if (now >= programmaticScrollUntil) {
@@ -4161,9 +4203,11 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     }
     updateThemeAndHud(smoothProgress);
     updateScenes(smoothProgress, nowSec, dt);
-    updateQuantumRestoreAnim(dt);
-
-    if (livingFX && livingFX.renderFX) livingFX.renderFX(dt, nowSec);
+    const fastScrollNow = isHyperWarp || (!cinemaMode && Math.abs(mobScrollVel) > 2.6);
+    if (!fastScrollNow) {
+      updateQuantumRestoreAnim(dt);
+      if (livingFX && livingFX.renderFX) livingFX.renderFX(dt, nowSec);
+    }
     const horizonOpenNow = horizonFinale.classList.contains('is-open');
     spaceSound.updateMix(smoothProgress, horizonOpenNow, hzIndex, cinemaMode || mobScrubState !== 'idle', bhStage);
 

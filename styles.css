@@ -4472,17 +4472,58 @@ body.is-cinema #sceneDrum .rico-dial {
   .poster-visual { min-height: 52px; }
 }
 
-/* Fast-scroll GPU fast-path: avoids expensive live backdrop-filter recomposition while scrubbing!
-   (Note: NEVER dynamically toggle backdrop-filter off/on on .monolith-3d — prevents iOS Safari blank frosted card glitch!) */
+/* Pause offscreen infinite animations so hidden chapters cost 0% GPU/main-thread while scrolling! */
+.scene-layer:not(.is-active) .iphone3d-scroll-strip,
+.scene-layer:not(.is-active) .scenic-cloud-back,
+.scene-layer:not(.is-active) .scenic-cloud-front,
+.scene-layer:not(.is-active) .scenic-twinkle,
+.scene-layer:not(.is-active) .pin-dot,
+.scene-layer:not(.is-active) .scroll-dot,
+.scene-layer:not(.is-active) .live-dot-orange,
+.scene-layer:not(.is-active) .chroma-rim,
+.scene-layer:not(.is-active) .monolith-rim,
+.scene-layer:not(.is-active) .hyper-scanline,
+.scene-layer:not(.is-active) .sq-star {
+  animation-play-state: paused !important;
+}
+
+/* Fast-scroll GPU fast-path (Desktop + Mobile, v113): matches body.is-cinema's zero-blur, zero-backdrop-filter
+   compositor path so furious scrolling NEVER triggers 150ms CSS blur/backdrop-filter rasterization storms!
+   (Note: NEVER dynamically toggle backdrop-filter off/on on .monolith-3d on mobile — preserves iOS Safari fix!) */
 body.is-scrolling .chroma-tile,
+body.is-scrolling .alive-card:not(.monolith-3d),
 body.is-scrolling .warp-map-card,
 body.is-scrolling .iphone3d-caption,
+body.is-scrolling .warp-route-badge,
+body.is-scrolling .chapter-nav,
+body.is-scrolling .aurora-btn,
+body.is-scrolling .pin-detail,
 body.is-scrolling .spatial-hero .spatial-sub {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
+@media (min-width: 769px) {
+  body.is-scrolling .monolith-3d {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    filter: none !important;
+  }
+}
 body.is-scrolling .aurora-rim,
+body.is-scrolling .chroma-rim,
 body.is-scrolling .monolith-rim,
-body.is-scrolling .aurora-plasma {
+body.is-scrolling .aurora-plasma,
+body.is-scrolling .hyper-scanline,
+body.is-scrolling .iphone3d-scroll-strip,
+body.is-scrolling .sq-star {
   animation-play-state: paused !important;
+}
+body.is-scrolling .kinetic-stagger .k-line,
+body.is-scrolling .ar-word,
+body.is-scrolling .split-headline[data-beam-split] .split-half,
+body.is-scrolling .spatial-kicker,
+body.is-scrolling .sq-ch,
+body.is-scrolling .alive-card:not(.monolith-3d),
+body.is-scrolling .warp-map-card {
+  filter: none !important;
 }
