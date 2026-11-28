@@ -9,7 +9,7 @@
    - Zero em-dashes in UI text
    ========================================================================== */
 
-import { createCosmicHorizon } from './cosmic-horizon.js?v=102';
+import { createCosmicHorizon } from './cosmic-horizon.js?v=108';
 import { initLivingFX } from './living-fx.js?v=103b';
 import { createLivingSceneRenderer } from './living-scene-shader.js?v=105';
 import { createSpaceSoundEngine } from './sound-engine.js?v=99';
@@ -3190,6 +3190,8 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   let hzIndex = 0;
   let hzSwapTimer = 0;
   const horizonCopy = document.getElementById('horizonCopy');
+  const hzPrevBtn = document.getElementById('hzPrevBtn');
+  const hzNextBtn = document.getElementById('hzNextBtn');
   const hzWorldTabs = document.getElementById('hzWorldTabs');
   const horizonRuler = document.getElementById('horizonRuler');
   const hzHoverCue = document.getElementById('hzHoverCue');
@@ -3229,9 +3231,12 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   }
 
   function updateHorizonCopy(idx, instant = false) {
+    const total = HORIZON_WORLDS.length;
+    const prevIdx = (idx - 1 + total) % total;
+    const nextIdx = (idx + 1) % total;
     const w = HORIZON_WORLDS[idx];
-    const prevW = HORIZON_WORLDS[(idx - 1 + HORIZON_WORLDS.length) % HORIZON_WORLDS.length];
-    const nextW = HORIZON_WORLDS[(idx + 1) % HORIZON_WORLDS.length];
+    const prevW = HORIZON_WORLDS[prevIdx];
+    const nextW = HORIZON_WORLDS[nextIdx];
 
     const applyText = () => {
       const dEl = document.getElementById('hzDesc');
@@ -3241,11 +3246,13 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       const nName = document.getElementById('hzNextName');
       if (pName) pName.textContent = prevW.name;
       if (nName) nName.textContent = nextW.name;
+      if (hzPrevBtn) hzPrevBtn.dataset.targetIdx = String(prevIdx);
+      if (hzNextBtn) hzNextBtn.dataset.targetIdx = String(nextIdx);
 
       if (hzWorldTabs) {
         hzWorldTabs.querySelectorAll('.hz-tab').forEach((b, i) => b.classList.toggle('is-active', i === idx));
       }
-      highlightRuler(hzTicks, idx / Math.max(1, HORIZON_WORLDS.length - 1));
+      highlightRuler(hzTicks, idx / Math.max(1, total - 1));
     };
 
     clearTimeout(hzSwapTimer);
@@ -3257,14 +3264,17 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       hzSwapTimer = setTimeout(() => {
         applyText();
         horizonCopy.classList.remove('is-swapping');
-      }, 210);
+      }, 170);
     }
   }
 
-  function selectHorizonWorld(idx) {
+  let lastHzRaySelectTs = 0;
+
+  function selectHorizonWorld(idx, source = 'ui') {
     const prevIdx = hzIndex;
     const total = HORIZON_WORLDS.length;
     hzIndex = ((idx % total) + total) % total;
+    if (source === 'raycast') lastHzRaySelectTs = performance.now();
     if (horizonEngine) horizonEngine.setWorld(hzIndex, isWhiteLabel);
     updateHorizonCopy(hzIndex, false);
     if (hzIndex !== prevIdx && horizonFinale.classList.contains('is-open')) {
@@ -3289,7 +3299,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     if (horizonEngine || !horizonCanvas) return;
     try {
       horizonEngine = createCosmicHorizon(horizonCanvas, {
-        onSelectWorld: (idx) => selectHorizonWorld(idx),
+        onSelectWorld: (idx) => selectHorizonWorld(idx, 'raycast'),
         onEnterWorld: (idx) => enterHorizonWorld(idx),
         onHoverSide: (dir) => livingFX && livingFX.setCursorMode && livingFX.setCursorMode(dir !== 0 ? 'pointer' : 'default'),
         onHoverWorld: (info) => {
@@ -3323,13 +3333,21 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     }
   }
 
-  const hzPrevBtn = document.getElementById('hzPrevBtn');
-  const hzNextBtn = document.getElementById('hzNextBtn');
   const hzDownOrb = document.getElementById('hzDownOrb');
   const hzRestartBtn = document.getElementById('hzRestartBtn');
 
-  if (hzPrevBtn) hzPrevBtn.addEventListener('click', () => selectHorizonWorld(hzIndex - 1));
-  if (hzNextBtn) hzNextBtn.addEventListener('click', () => selectHorizonWorld(hzIndex + 1));
+  // Explicit target-world navigation + 420ms raycast dedupe guard: prevents iOS Safari fuzzy-tap double-fire
+  // (where pointerup on 3D Mars + synthesized click on overlapping #hzNextBtn used to skip Earth -> Mars -> Sun!)
+  if (hzPrevBtn) hzPrevBtn.addEventListener('click', () => {
+    if ((performance.now() - lastHzRaySelectTs) < 420) return;
+    const explicit = parseInt(hzPrevBtn.dataset.targetIdx, 10);
+    selectHorizonWorld(Number.isFinite(explicit) ? explicit : (hzIndex - 1), 'edge');
+  });
+  if (hzNextBtn) hzNextBtn.addEventListener('click', () => {
+    if ((performance.now() - lastHzRaySelectTs) < 420) return;
+    const explicit = parseInt(hzNextBtn.dataset.targetIdx, 10);
+    selectHorizonWorld(Number.isFinite(explicit) ? explicit : (hzIndex + 1), 'edge');
+  });
   if (hzDownOrb) hzDownOrb.addEventListener('click', () => enterHorizonWorld(hzIndex));
   if (hzRestartBtn) hzRestartBtn.addEventListener('click', () => jumpToProgress(0, true));
 

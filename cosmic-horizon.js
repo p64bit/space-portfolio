@@ -3269,6 +3269,7 @@ export function createCosmicHorizon(
   }
 
   let pointerDownState = null;
+  let lastRayTapTs = 0;
 
   window.addEventListener('pointermove', (e) => {
     if (!isHorizonInteractiveNow(e)) {
@@ -3304,15 +3305,22 @@ export function createCosmicHorizon(
     }
     const dx = e.clientX - pointerDownState.x;
     const dy = e.clientY - pointerDownState.y;
+    const downHit = pointerDownState.hit;
     pointerDownState = null;
 
     // Click drag-guard: ignore drags/swipes moving more than 9px
     if (Math.hypot(dx, dy) > 9) return;
     if (!isHorizonInteractiveNow(e)) return;
 
+    const now = performance.now();
+    if (now - lastRayTapTs < 240) return;
+
     const hit = raycastWorlds(e.clientX, e.clientY);
     if (hit.worldIdx < 0) return;
+    // Require pointerdown & pointerup to agree on the SAME planet so mid-glide / first-frame shifts never skip a world!
+    if (downHit && downHit.worldIdx >= 0 && downHit.worldIdx !== hit.worldIdx) return;
 
+    lastRayTapTs = now;
     if (hit.isCenter) {
       // Active center planet click -> crisp ~280ms cinematic camera dive + enter scene!
       triggerDive(hit.worldIdx, (idx) => {
@@ -3676,6 +3684,11 @@ export function createCosmicHorizon(
   // Initial placement on World 0 (Earth center, Asteroid far-left, Mars far-right)
   layoutWorlds(0.016, 0, 0, 0);
   resize();
+
+  // Gently pre-build Earth's two immediate neighbors (Mars & Asteroid) off the boot critical path
+  // so the very first tap on a side planet has 0ms synchronous canvas-build stutter!
+  setTimeout(() => { if (!contextLost) ensureTypoBuilt(1, isWhiteLabel); }, 200);
+  setTimeout(() => { if (!contextLost) ensureTypoBuilt(4, isWhiteLabel); }, 380);
 
   return {
     setWorld,
