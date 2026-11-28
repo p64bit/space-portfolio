@@ -190,8 +190,7 @@ body.is-cinema .alive-card,
 body.is-cinema .warp-map-card,
 body.is-cinema .margin-monolith,
 body.is-cinema .iphone3d-caption,
-body.is-cinema .world-pin,
-body.is-cinema .world-pin-detail,
+body.is-cinema .pin-detail,
 body.is-cinema .warp-route-badge,
 body.is-cinema .chapter-nav,
 body.is-cinema .aurora-btn,
@@ -205,7 +204,7 @@ body.is-cinema .margin-monolith { background: linear-gradient(148deg, rgba(13, 1
 body.is-cinema .iphone3d-caption { background: rgba(10, 12, 20, 0.92); }
 body.is-cinema .chapter-nav { background: rgba(8, 12, 20, 0.86); }
 body.is-cinema .aurora-btn { background: rgba(9, 13, 24, 0.86); }
-body.is-cinema .world-pin { background: rgba(8, 13, 22, 0.82); }
+body.is-cinema .world-pin { background: transparent !important; }
 
 /* Pause non-compositable main-thread @property conic-gradient & blur(11px) plasma repaints while 60fps video plays */
 body.is-cinema .aurora-rim,
@@ -1655,13 +1654,13 @@ body.w11-open .floating-start-pill {
 }
 .spatial-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
 
-/* In-World Hairline Callout Pins */
-.world-pin { position: absolute; left: var(--px); top: var(--py); transform: translate(-50%, -50%); display: inline-flex; align-items: center; z-index: 35; }
+/* In-World Hairline Callout Pins (Pure floating typography + luminous anchor dot — zero boxy dark frames!) */
+.world-pin { position: absolute; left: var(--px); top: var(--py); transform: translate(-50%, -50%); display: inline-flex; align-items: center; z-index: 35; background: transparent; border: none; padding: 0; }
 .pin-dot { width: 12px; height: 12px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 6px rgba(var(--accent-rgb), 0.24), 0 0 22px rgba(var(--accent-rgb), 0.9); animation: pinPulse 2.6s ease-in-out infinite; flex-shrink: 0; }
 @keyframes pinPulse { 0%, 100% { box-shadow: 0 0 0 5px rgba(var(--accent-rgb), 0.22), 0 0 20px rgba(var(--accent-rgb), 0.85); } 50% { box-shadow: 0 0 0 13px rgba(var(--accent-rgb), 0.03), 0 0 26px rgba(var(--accent-rgb), 1); } }
-.pin-line { width: 34px; height: 1px; background: linear-gradient(90deg, var(--accent), rgba(255, 255, 255, 0.35)); transition: width 0.28s var(--ease); }
+.pin-line { width: 34px; height: 1px; background: linear-gradient(90deg, var(--accent), rgba(255, 255, 255, 0.42)); transition: width 0.28s var(--ease); }
 .world-pin:hover .pin-line, .world-pin.is-open .pin-line { width: 48px; }
-.pin-label { font-family: var(--font-mono); font-size: 10.5px; font-weight: 700; letter-spacing: 0.1em; color: #fff; padding: 4px 0 4px 8px; text-shadow: 0 2px 10px rgba(0, 0, 0, 1), 0 0 22px rgba(0, 0, 0, 0.95); white-space: nowrap; }
+.pin-label { font-family: var(--font-mono); font-size: 10.5px; font-weight: 700; letter-spacing: 0.1em; color: #fff; padding: 4px 0 4px 8px; text-shadow: 0 1px 4px rgba(0, 0, 0, 1), 0 2px 12px rgba(0, 0, 0, 0.98), 0 0 22px rgba(0, 0, 0, 0.92); white-space: nowrap; }
 .pin-detail {
   position: absolute; left: 46px; top: calc(100% + 6px); width: 250px; padding: 11px 14px; border-radius: 14px;
   background: rgba(6, 11, 18, 0.88); border-left: 2px solid var(--accent); backdrop-filter: blur(16px);
@@ -2986,11 +2985,13 @@ body.is-cinema #sceneDrum .rico-dial {
 }
 .warp-conduit-fill {
   display: block;
-  width: 0%;
+  width: 100%;
   height: 100%;
   background: linear-gradient(90deg, #4ff4ff 0%, #5effa8 36%, #ffd166 72%, #ff5ec4 100%);
   box-shadow: 0 0 14px rgba(255, 216, 132, 0.8);
-  transition: width 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+  transform-origin: left center;
+  transform: scaleX(0);
+  will-change: transform;
 }
 
 .warp-node {

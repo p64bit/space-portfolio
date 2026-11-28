@@ -417,6 +417,11 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   let cinemaAppliedRate = 1.0;
   let mobCinemaBoostTouch = false;  // True while dragging forward inside active Play on mobile
   let mobAutoplayArmed = false;     // Strong forward scroll arms seamless handoff into 1.0x Play!
+  let isHyperWarp = false;          // Dual-Gear Overdrive (above HW decode safe limit -> locked 60fps RAM warp, 0 DXVA load!)
+  const getHwMaxRate = () => (vw > 768 ? 5.5 : 8.5);
+  const getHyperEnterVel = () => (vw > 768 ? 6.2 : 9.2);
+  const getHyperExitVel = () => (vw > 768 ? 5.0 : 7.6);
+  const getMaxScrollVel = () => (vw > 768 ? 38.0 : 30.0);
 
   // Bounded LRU Evictor: prevents 6.6 GB bitmap memory leak -> ZERO iOS Safari OOM tab reloads & ZERO scroll GC stutters!
   function evictDistantFrames(centerIdx) {
@@ -545,6 +550,22 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     return null;
   }
 
+  function findBracketingLoaded(fPos) {
+    const iFloor = Math.max(0, Math.min(TOTAL_FRAMES - 1, Math.floor(fPos)));
+    const iCeil = Math.max(0, Math.min(TOTAL_FRAMES - 1, Math.ceil(fPos)));
+    let prevIdx = -1;
+    let nextIdx = -1;
+    for (let i = iFloor; i >= Math.max(0, iFloor - 180); i--) {
+      if (frames[i] && frames[i].complete && frames[i].naturalWidth) { prevIdx = i; break; }
+    }
+    for (let i = iCeil; i <= Math.min(TOTAL_FRAMES - 1, iCeil + 180); i++) {
+      if (frames[i] && frames[i].complete && frames[i].naturalWidth) { nextIdx = i; break; }
+    }
+    if (prevIdx < 0) prevIdx = nextIdx;
+    if (nextIdx < 0) nextIdx = prevIdx;
+    return { prevIdx, nextIdx };
+  }
+
   let lastBlitImg = null;
   let lastBlitZoomQ = -1;
   let lastBlitLiftQ = -1;
@@ -552,6 +573,34 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
 
   function drawBlendedWebp(targetCtx, p, cw, ch, zoom = 1) {
     const fPos = Math.max(0, Math.min(maxFramesReady - 1, p * (maxFramesReady - 1)));
+    // Dual-Gear Hyper-Warp renderer: smooth dual-anchor optical crossfade + kinetic lightspeed zoom out of pure RAM (60fps, 0 DXVA load!)
+    if (isHyperWarp) {
+      const { prevIdx, nextIdx } = findBracketingLoaded(fPos);
+      const img0 = prevIdx >= 0 ? frames[prevIdx] : null;
+      if (!img0) return false;
+      const activeSpeed = cinemaMode ? cinemaBoostRate : Math.abs(mobScrollVel);
+      const warpZoom = zoom * (1 + Math.min(0.052, Math.max(0, activeSpeed - getHyperExitVel()) * 0.0016));
+      const m0 = getCoverMetrics(img0.naturalWidth, img0.naturalHeight, cw, ch, warpZoom, p);
+      targetCtx.globalAlpha = 1;
+      targetCtx.drawImage(img0, m0.dx, m0.dy, m0.dw, m0.dh);
+      if (nextIdx > prevIdx) {
+        const img1 = frames[nextIdx];
+        const t = Math.max(0, Math.min(1, (fPos - prevIdx) / (nextIdx - prevIdx)));
+        if (img1 && t > 0.015) {
+          const smoothA = t * t * (3 - 2 * t);
+          const m1 = getCoverMetrics(img1.naturalWidth, img1.naturalHeight, cw, ch, warpZoom, p);
+          targetCtx.globalAlpha = smoothA;
+          targetCtx.drawImage(img1, m1.dx, m1.dy, m1.dw, m1.dh);
+          targetCtx.globalAlpha = 1;
+        }
+      }
+      if (targetCtx === ctx) {
+        lastBlitImg = null;
+        lastBlitWasSingle = false;
+      }
+      return true;
+    }
+
     const i0 = Math.floor(fPos);
     const i1 = Math.min(maxFramesReady - 1, i0 + 1);
     const frac = fPos - i0;
@@ -1038,6 +1087,23 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   let webpActiveWorkers = 0;
   const getPreloadConcurrency = () => 2;
 
+  let phase2WarpAnchorsQueued = false;
+  function maybeEnqueuePhase2WarpAnchors() {
+    if (phase2WarpAnchorsQueued || vw <= 768) return;
+    phase2WarpAnchorsQueued = true;
+    // After initial ~72 anchors finish & video buffers, lazily trickle-load +64 midpoint anchors (~0.97s spacing) for 35fps+ Hyper-Warp!
+    for (let i = 14; i < TOTAL_FRAMES; i += 28) {
+      if (!isAnchorFrame[i]) {
+        isAnchorFrame[i] = 1;
+        loadQueue.push(i);
+      }
+    }
+    resumeWebpPreloader();
+  }
+  setTimeout(() => {
+    if (!cinemaMode && !isUserScrolling) maybeEnqueuePhase2WarpAnchors();
+  }, 3600);
+
   function loadNextFrame() {
     if (cinemaMode || isUserScrolling || queuePos >= loadQueue.length) return;
     let idx = -1;
@@ -1073,7 +1139,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   }
   function resumeWebpPreloader() {
     if (cinemaMode || isUserScrolling || queuePos >= loadQueue.length) return;
-    const lim = getPreloadConcurrency();
+    const lim = phase2WarpAnchorsQueued ? 1 : getPreloadConcurrency();
     while (webpActiveWorkers < lim && queuePos < loadQueue.length) {
       loadNextFrame();
     }
@@ -1242,47 +1308,58 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   //    - Zero unwanted auto-slow / auto-resume takeover (Cinema 60fps button handles hands-free playback)
   // ========================================================================
 
-  // Unified Desktop Hardware-Video Bidirectional Wheel Scrub + Smart Play & Mouse Acceleration (v109):
-  // - Forward wheel -> Full-HD 1080p 60fps <video> (Apple Sigmoid + RawAccel Power acceleration up to 8.5x!)
-  // - Reverse wheel -> 720p 0-B-frame <video> rewind (up to 10.5x, ZERO frame stutter!)
-  // - Smart Play: forward wheel turbo-boosts active Play without cancelling it; reverse wheel cancels Play & rewinds!
-  // - Strong forward wheel burst -> smoothly glides down & atomically latches into continuous 1.0x Cinema Autoplay!
+  // Unified Desktop Hardware-Video Bidirectional Wheel Scrub + True Mouse Acceleration & Dual-Gear Hyper-Warp (v111):
+  // - Calm/normal scroll (1.2x..5.5x) -> Gear 1 hardware 720p 0-B-frame <video> (forward & reverse, 0% DXVA deadlock!)
+  // - Furious wheel spin / aggressive flick (6.2x..38x!) -> RawAccel Power-Law Mouse Acceleration -> Gear 2 RAM Hyper-Warp!
+  //   Pauses <video> cleanly so GPU decoder NEVER stalls, renders locked 60fps optical cross-dissolve, hands back smoothly on brake!
+  // - Smart Play: forward scroll turbo-boosts active Play (even into Hyper-Warp!) without cancelling; reverse cancels Play & rewinds!
   // (Drum spins ONLY via Left-Mouse-Button drag/swipe or direct click — never hijacks page wheel scroll!)
   let desktopFwdBurst = 0;
+  let desktopBurstPx = 0;           // 240ms leaky-bucket scroll energy (unifies stepped mice, free-spin & precision trackpads!)
   let desktopLastWheelDir = 0;
   let desktopWheelStreak = 0;
 
   function applyDesktopScrollImpulse(rawDelta, now, isKey = false) {
     const dir = Math.sign(rawDelta);
     if (!dir) return;
-    const dtWheel = Math.max(12, now - lastWheelTs);
+    const dtWheel = Math.max(8, now - lastWheelTs);
     lastWheelTs = now;
     markUserMotion();
 
-    // Kinematic wheel acceleration (Apple macOS / RawAccel style): faster consecutive ticks amplify speed smoothly
-    if (dtWheel < 240 && dir === desktopLastWheelDir) {
-      desktopWheelStreak = Math.min(6, desktopWheelStreak + 1);
-    } else if (dtWheel >= 240 || dir !== desktopLastWheelDir) {
+    // True Mouse/Scroll Acceleration (Windows EPP / macOS IOHID / RawAccel Power-Law):
+    // Leaky-bucket 240ms kinetic energy eliminates dt jitter & opens the throttle smoothly up to 38x when spinning furiously!
+    if (dtWheel < 360 && dir === desktopLastWheelDir) {
+      desktopWheelStreak = Math.min(26, desktopWheelStreak + 1);
+      desktopBurstPx = Math.min(2600, desktopBurstPx * Math.exp(-dtWheel / 240) + Math.abs(rawDelta));
+    } else {
       desktopWheelStreak = 0;
+      desktopBurstPx = Math.abs(rawDelta);
     }
     desktopLastWheelDir = dir;
 
-    const streakMult = 1.0 + Math.min(0.90, desktopWheelStreak * 0.15);
-    // Unifies discrete mouse wheel notches (~100px / 140ms) & smooth precision trackpads (~14px / 16ms)
-    const effDtSec = isKey ? 0.12 : Math.max(0.024, Math.min(0.16, dtWheel * 0.001));
-    const equivPxPerSec = (Math.abs(rawDelta) / effDtSec) * 0.68;
-    // Safe hardware decode cap on Desktop Windows/Mac DXVA (5.5x * 30fps = 165fps 720p 0-B-frame -> 0% GPU deadlocks!)
-    const maxDesktopRate = 5.5;
-    const desiredSpeed = Math.min(maxDesktopRate, Math.max(1.25, pxVelToVideoRate(equivPxPerSec, streakMult)));
+    const maxVel = getMaxScrollVel();
+    // Calm/Normal zone (b <= 340px / 240ms): linear 1.5x..5.3x -> stays inside Gear 1 hardware <video>!
+    // Fast/Furious zone (b > 340px / 240ms): RawAccel power-law ramp + sustained-spin boost -> 6x..38x Hyper-Warp!
+    let desiredSpeed;
+    if (isKey) {
+      desiredSpeed = Math.min(maxVel, Math.abs(rawDelta) > 180 ? 11.5 : 3.6) * (1 + Math.min(1.4, desktopWheelStreak * 0.14));
+    } else if (desktopBurstPx <= 340) {
+      desiredSpeed = 1.15 + (desktopBurstPx / 340) * 4.15;
+    } else {
+      const excess = (desktopBurstPx - 340) / 140;
+      const sustainedBoost = 1.0 + Math.min(1.15, Math.max(0, desktopWheelStreak - 4) * 0.11);
+      desiredSpeed = (5.3 + Math.pow(excess, 1.55) * 4.2) * sustainedBoost;
+    }
+    desiredSpeed = Math.max(1.25, Math.min(maxVel, desiredSpeed));
     const desiredSigned = dir * desiredSpeed;
 
     if (cinemaMode) {
       if (dir > 0) {
-        // Scrolling FORWARD while Play is ON -> turbo-boost Play cleanly without cancelling it!
-        cinemaBoostRate = Math.min(5.5, Math.max(1.6, cinemaBoostRate + (desiredSpeed - cinemaBoostRate) * 0.72));
+        // Scrolling FORWARD while Play is ON -> turbo-boost Play cleanly (all the way up to 38x Hyper-Warp!) without cancelling it!
+        cinemaBoostRate = Math.min(maxVel, Math.max(1.6, cinemaBoostRate + (desiredSpeed - cinemaBoostRate) * 0.78));
         return;
       } else {
-        // Scrolling BACKWARD while Play is ON -> user wants to rewind -> exit Play cleanly & engage hardware reverse!
+        // Scrolling BACKWARD while Play is ON -> user wants to rewind -> exit Play cleanly & engage reverse!
         setCinemaMode(false, false, true);
       }
     }
@@ -1291,19 +1368,20 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       cinemaVirtualTime = pToVideoTime(smoothProgress);
     }
 
-    // Instant direction flip without fighting momentum; snappy responsive speed ramp!
+    // Instant direction flip without fighting momentum; snappy acceleration ramp!
     if (mobScrollVel !== 0 && Math.sign(desiredSigned) !== Math.sign(mobScrollVel)) {
       mobScrollVel = desiredSigned;
       desktopFwdBurst = 0;
       mobAutoplayArmed = false;
     } else {
-      mobScrollVel += (desiredSigned - mobScrollVel) * 0.76;
+      const blend = Math.abs(desiredSigned) > Math.abs(mobScrollVel) ? 0.80 : 0.45;
+      mobScrollVel += (desiredSigned - mobScrollVel) * blend;
     }
-    mobScrollVel = Math.max(-5.5, Math.min(5.5, mobScrollVel));
+    mobScrollVel = Math.max(-maxVel, Math.min(maxVel, mobScrollVel));
 
     const dur = getActiveCinemaDur();
     if (dir > 0 && cinemaVirtualTime < dur - 3.5) {
-      desktopFwdBurst = (dtWheel < 360 ? desktopFwdBurst * Math.exp(-dtWheel / 380) : 0) + Math.abs(rawDelta) * streakMult;
+      desktopFwdBurst = (dtWheel < 360 ? desktopFwdBurst * Math.exp(-dtWheel / 380) : 0) + Math.abs(rawDelta);
       if (desktopFwdBurst >= 1050 || (desktopWheelStreak >= 4 && mobScrollVel >= 4.6)) {
         // Strong forward scroll -> arms seamless atomic Autoplay latch (glides smoothly into 1.0x Play!)
         mobAutoplayArmed = true;
@@ -1313,10 +1391,23 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       mobAutoplayArmed = false;
     }
 
+    const absV = Math.abs(mobScrollVel);
     if (mobScrollVel > 0.36 && cinemaVirtualTime < dur - 0.16) {
-      activateMobVideoDir('forward');
+      if (absV >= getHyperEnterVel()) {
+        enterHyperWarpMode('forward');
+      } else if (!isHyperWarp) {
+        activateMobVideoDir('forward');
+      } else {
+        mobScrubState = 'forward';
+      }
     } else if (mobScrollVel < -0.36 && cinemaVirtualTime > 0.05) {
-      activateMobVideoDir('reverse');
+      if (absV >= getHyperEnterVel()) {
+        enterHyperWarpMode('reverse');
+      } else if (!isHyperWarp) {
+        activateMobVideoDir('reverse');
+      } else {
+        mobScrubState = 'reverse';
+      }
     }
   }
 
@@ -1338,7 +1429,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
 
     e.preventDefault();
     const unitMul = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? window.innerHeight : 1;
-    const rawDelta = Math.max(-280, Math.min(280, e.deltaY * unitMul));
+    const rawDelta = Math.max(-640, Math.min(640, e.deltaY * unitMul));
     if (Math.abs(rawDelta) < 1) return;
     applyDesktopScrollImpulse(rawDelta, performance.now(), false);
   }, { passive: false });
@@ -1405,18 +1496,47 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   let mobLastSwipeDir = 0;
   let mobGesturePeakFwdPxVel = 0;   // Tracks strongest forward swipe velocity in current touch -> arms Autoplay!
 
-  // Apple IOHID Sigmoid + RawAccel Power Hybrid Scroll Acceleration Curve (v106):
-  // - +60% livelier gain across slow/medium swipes vs v105 (identical forward AND reverse!)
-  // - True mouse-style S-curve + power-law ramp: faster thumb -> disproportionately faster playback up to 10.5x!
+  // Apple IOHID Sigmoid + RawAccel Power Hybrid Scroll Acceleration Curve (v111):
+  // - Smooth, controllable 1.2x..8.5x inside Gear 1 hardware <video> on slow/medium swipes
+  // - Breaks past 9x cleanly into Gear 2 RAM Hyper-Warp up to 30x on furious consecutive swipes!
   function pxVelToVideoRate(absPxPerSec, streakMult = 1.0) {
     if (absPxPerSec < 18) return 0;
     const u = absPxPerSec / 650;
     const base = 0.42 + absPxPerSec * 0.0059;
     const sig = 1 / (1 + Math.exp(-3.8 * (u - 0.88)));
     const sigBoost = sig * 3.45;
-    const powerBoost = Math.pow(Math.max(0, u - 1.15), 1.45) * 3.1;
+    const powerBoost = Math.pow(Math.max(0, u - 1.05), 1.62) * 4.4;
     const raw = (base + sigBoost + powerBoost) * streakMult;
-    return Math.max(0.75, Math.min(10.5, raw));
+    return Math.max(0.75, Math.min(getMaxScrollVel(), raw));
+  }
+
+  function enterHyperWarpMode(dir) {
+    isHyperWarp = true;
+    if (!cinemaMode && dir) mobScrubState = dir;
+    mobActiveVideoDir = null;
+    mobVideoSynced = false;
+    mobVideoHoldingFrame = false;
+    mobLockPrevT = -1;
+    mobStallSec = 0;
+    mobIdleVideoEl = null;
+    mobIdleVideoKey = null;
+    mobIdleHandoffDone = false;
+    setLivingCanvasVisible(false);
+    clearMobVideoBodyClasses();
+    if (cinemaMode) {
+      cinemaVideoSynced = false;
+      cinemaLockPrevVidT = -1;
+      document.body.classList.remove('is-cinema-ready');
+    }
+    if (cinemaVideo && !cinemaVideo.paused) {
+      try { cinemaVideo.pause(); cinemaVideo.playbackRate = 1.0; } catch (_) {}
+    }
+    if (cinemaVideoRev && !cinemaVideoRev.paused) {
+      try { cinemaVideoRev.pause(); cinemaVideoRev.playbackRate = 1.0; } catch (_) {}
+    }
+    mobAppliedRate = 1.0;
+    cinemaAppliedRate = 1.0;
+    lastRenderKey = '';
   }
 
   function getMobVideoForDir(dir) {
@@ -1433,6 +1553,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   }
 
   function exitMobVideoHold() {
+    isHyperWarp = false;
     mobVideoHoldingFrame = false;
     mobVideoSynced = false;
     mobActiveVideoDir = null;
@@ -1455,11 +1576,14 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   }
 
   function resetMobTouchScrub(p = smoothProgress) {
+    isHyperWarp = false;
     mobScrubState = 'idle';
     mobTouchMode = null;
     mobFingerPxVel = 0;
     mobScrollVel = 0;
     mobSwipeStreak = 0;
+    desktopBurstPx = 0;
+    desktopWheelStreak = 0;
     mobAutoplayArmed = false;
     mobCinemaBoostTouch = false;
     mobGesturePeakFwdPxVel = 0;
@@ -1537,6 +1661,9 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   }
 
   function stopMobScrubClean(now) {
+    isHyperWarp = false;
+    desktopBurstPx = 0;
+    desktopWheelStreak = 0;
     const prevDir = mobActiveVideoDir;
     const vid = getMobVideoForDir(prevDir);
     if (vid) {
@@ -1643,7 +1770,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       mobTouchMode = 'vertical';
       const initDir = totalDy < 0 ? 1 : -1;
       if ((now - mobLastSwipeEndTs) < 560 && initDir === mobLastSwipeDir) {
-        mobSwipeStreak = Math.min(3, mobSwipeStreak + 1);
+        mobSwipeStreak = Math.min(8, mobSwipeStreak + 1);
       } else {
         mobSwipeStreak = 0;
       }
@@ -1675,12 +1802,12 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
         mobFingerPxVel = mobFingerPxVel * 0.28 + instPxVel * 0.72;
       }
 
-      const streakMult = 1.0 + mobSwipeStreak * 0.14;
+      const streakMult = 1.0 + Math.min(1.45, mobSwipeStreak * 0.18);
       const desiredSpeed = pxVelToVideoRate(Math.abs(mobFingerPxVel), streakMult);
       const desiredSigned = Math.sign(mobFingerPxVel) * desiredSpeed;
 
       // SMART PLAY INTENT DETECTION:
-      // - If Play (cinemaMode) is ON and user scrolls FORWARD -> KEEP Play running & turbo-boost playbackRate!
+      // - If Play (cinemaMode) is ON and user scrolls FORWARD -> KEEP Play running & turbo-boost playbackRate (even into Hyper-Warp!)
       // - If Play is ON and user scrolls BACKWARD -> user wants to rewind -> stop Play cleanly & engage reverse scrub!
       if (cinemaMode) {
         if (mobFingerPxVel > 0) {
@@ -1711,10 +1838,23 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       }
 
       const dur = getActiveCinemaDur();
+      const absV = Math.abs(mobScrollVel);
       if (mobScrollVel > 0.36 && cinemaVirtualTime < dur - 0.16) {
-        activateMobVideoDir('forward');
+        if (absV >= getHyperEnterVel()) {
+          enterHyperWarpMode('forward');
+        } else if (!isHyperWarp) {
+          activateMobVideoDir('forward');
+        } else {
+          mobScrubState = 'forward';
+        }
       } else if (mobScrollVel < -0.36 && cinemaVirtualTime > 0.05) {
-        activateMobVideoDir('reverse');
+        if (absV >= getHyperEnterVel()) {
+          enterHyperWarpMode('reverse');
+        } else if (!isHyperWarp) {
+          activateMobVideoDir('reverse');
+        } else {
+          mobScrubState = 'reverse';
+        }
       }
     }
   }, { passive: false });
@@ -1771,8 +1911,9 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
         mobAutoplayArmed = false;
         stopMobScrubClean(now);
       } else {
-        // Clamp flick release velocity cleanly (+60% acceleration up to 10.5x; +20% softer inertia!)
-        mobScrollVel = Math.max(-10.5, Math.min(10.5, mobScrollVel));
+        // Clamp flick release velocity cleanly (up to full 30x Hyper-Warp on furious swipes!)
+        const maxMobVel = getMaxScrollVel();
+        mobScrollVel = Math.max(-maxMobVel, Math.min(maxMobVel, mobScrollVel));
         const dur = getActiveCinemaDur();
         // STRONG FORWARD SCROLL -> AUTOPLAY LATCH:
         // Aggressive hard forward flick OR rapid repeated forward flicks smoothly decelerate into 1.0x Cinema Autoplay!
@@ -1785,10 +1926,23 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
         } else {
           mobAutoplayArmed = false;
         }
+        const absV = Math.abs(mobScrollVel);
         if (mobScrollVel > 0.36 && cinemaVirtualTime < dur - 0.16) {
-          activateMobVideoDir('forward');
+          if (absV >= getHyperEnterVel()) {
+            enterHyperWarpMode('forward');
+          } else if (!isHyperWarp) {
+            activateMobVideoDir('forward');
+          } else {
+            mobScrubState = 'forward';
+          }
         } else if (mobScrollVel < -0.36 && cinemaVirtualTime > 0.05) {
-          activateMobVideoDir('reverse');
+          if (absV >= getHyperEnterVel()) {
+            enterHyperWarpMode('reverse');
+          } else if (!isHyperWarp) {
+            activateMobVideoDir('reverse');
+          } else {
+            mobScrubState = 'reverse';
+          }
         } else {
           stopMobScrubClean(now);
         }
@@ -1920,6 +2074,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     cinemaLockPrevVidT = -1;
     cinemaReseekAttempts = 0;
 
+    isHyperWarp = false;
     mobScrubState = 'idle';
     mobScrollVel = 0;
     mobFingerPxVel = 0;
@@ -1964,6 +2119,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     cinemaLastPlayNudgeTs = 0;
     cinemaBoostRate = 1.0;
     cinemaAppliedRate = 1.0;
+    isHyperWarp = false;
     mobAutoplayArmed = false;
     mobCinemaBoostTouch = false;
     document.body.classList.toggle('is-cinema', cinemaMode);
@@ -3189,16 +3345,20 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   function updateWarpProcessMap(p) {
     if (!warpMapCards.length) return;
     const warpStart = 0.700;
-    const warpEnd = 0.806;
-    const frac = Math.max(0, Math.min(1, (p - warpStart) / (warpEnd - warpStart)));
+    // 4 orbs sit at exact thirds along .warp-conduit (0%, 33.33%, 66.67%, 100%).
+    // Fill 0%->100% over 3 equal spans (0.700..0.781 = 3 x 0.027), then hold 100% for Stage 04 until 0.808!
+    const warpFillEnd = 0.781;
+    const warpEnd = 0.808;
+    const conduitFrac = Math.max(0, Math.min(1, (p - warpStart) / (warpFillEnd - warpStart)));
     if (warpConduitFill) {
-      warpConduitFill.style.width = `${(frac * 100).toFixed(1)}%`;
+      warpConduitFill.style.transform = `scaleX(${conduitFrac.toFixed(4)})`;
     }
-    const stage = p < warpStart ? -1 : Math.min(3, Math.floor(frac * 4.0));
+    // Stage k activates AT THE EXACT FRAME the beam tip reaches orb k's center (0, 1/3, 2/3, 1.0) — zero early pop-in!
+    const stage = p < warpStart ? -1 : Math.min(3, Math.floor(conduitFrac * 3.0 + 1e-6));
     if (stage === lastWarpStage) return;
     const prevStage = lastWarpStage;
     lastWarpStage = stage;
-    if (stage >= 0 && stage !== prevStage && p >= warpStart && p <= warpEnd + 0.025 && performance.now() > suppressWarpCardSfxUntil) {
+    if (stage >= 0 && stage !== prevStage && !isHyperWarp && p >= warpStart && p <= warpEnd + 0.025 && performance.now() > suppressWarpCardSfxUntil) {
       spaceSound.playStepCard(stage);
     }
 
@@ -3513,17 +3673,35 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
           cinemaBoostRate = 1.0 + (cinemaBoostRate - 1.0) * Math.exp(-dt * 12.0);
         }
       } else if (cinemaBoostRate > 1.0) {
-        cinemaBoostRate = 1.0 + (cinemaBoostRate - 1.0) * Math.exp(-dt * 4.0);
+        const boostBrake = cinemaBoostRate > 10.0 ? 5.2 : 4.0;
+        cinemaBoostRate = 1.0 + (cinemaBoostRate - 1.0) * Math.exp(-dt * boostBrake);
         if (cinemaBoostRate < 1.02) cinemaBoostRate = 1.0;
       }
-      const maxCinemaBoost = vw > 768 ? 5.5 : 8.5;
-      const appliedCinemaRate = Math.max(1.0, Math.min(maxCinemaBoost, cinemaBoostRate));
-      if (cinemaVideo && Math.abs(appliedCinemaRate - cinemaAppliedRate) > 0.04) {
+
+      // Dual-Gear Overdrive during active Play: furious forward scroll shifts seamlessly into 60fps RAM Hyper-Warp (0 DXVA load!)
+      if (!isHyperWarp && cinemaBoostRate >= getHyperEnterVel()) {
+        enterHyperWarpMode('forward');
+      } else if (isHyperWarp && cinemaBoostRate <= getHyperExitVel()) {
+        isHyperWarp = false;
+        cinemaReseekAttempts = 0;
+        cinemaLastReseekTs = 0;
+        cinemaLockPrevVidT = -1;
+      }
+
+      const maxCinemaBoost = getHwMaxRate();
+      const appliedCinemaRate = isHyperWarp
+        ? Math.max(1.0, Math.min(getMaxScrollVel(), cinemaBoostRate))
+        : Math.max(1.0, Math.min(maxCinemaBoost, cinemaBoostRate));
+
+      if (!isHyperWarp && cinemaVideo && Math.abs(appliedCinemaRate - cinemaAppliedRate) > 0.04) {
         cinemaAppliedRate = appliedCinemaRate;
         try { cinemaVideo.playbackRate = cinemaAppliedRate; } catch (_) {}
       }
 
-      if (cinemaVideoSynced) {
+      if (isHyperWarp) {
+        // Pure 60fps virtual clock in Overdrive — zero <video> seeks or decoder pressure!
+        cinemaVirtualTime = Math.min(dur, cinemaVirtualTime + dt * appliedCinemaRate);
+      } else if (cinemaVideoSynced) {
         const vidT = cinemaVideo.currentTime;
         const jumpTol = 1.8 + appliedCinemaRate * 0.25;
         const jumpedAway =
@@ -3555,7 +3733,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
         }
       }
 
-      if (!cinemaVideoSynced) {
+      if (!isHyperWarp && !cinemaVideoSynced) {
         // Authoritative smooth virtual cinema clock: advances immediately at t=0ms from ANY random start spot!
         cinemaVirtualTime = Math.min(dur, cinemaVirtualTime + dt * appliedCinemaRate);
 
@@ -3628,10 +3806,10 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
           bhEdgeBreakCur > 0.025;
 
         if (!cinemaVideoSynced) {
-          // Smooth WebP canvas playback while <video> seeks/buffers behind it (zero 00:00 Hero waterfall flash!)
+          // Smooth WebP canvas playback (or 60fps RAM Hyper-Warp) while <video> seeks/rests behind it!
           bhCanvasOverlayOnCinema = false;
           videoCanvas.classList.remove('is-glitching');
-          ensureFramesAroundP(smoothProgress);
+          if (!isHyperWarp) ensureFramesAroundP(smoothProgress);
           drawFrameForProgress(Math.max(0, Math.min(0.999, smoothProgress)), bhCurZoom, nowSec);
         } else if (needCinemaCanvasGlitch) {
           bhCanvasOverlayOnCinema = true;
@@ -3697,23 +3875,36 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
         const isRev = mobScrubState === 'reverse';
         const vid = getMobVideoForDir(mobScrubState);
 
-        // Responsive braking (+20% softer weighted inertia on release; symmetric Forward & Reverse!):
+        // Responsive braking (+20% softer weighted inertia on normal scroll; crisp aerodynamic brake out of Hyper-Warp!):
         // - Mobile finger held STILL on glass (>60ms) -> firm stop (<90ms dead stop under thumb!)
-        // - Desktop wheel / mobile flick release -> weighted scroll-brake friction (4.9 / 3.9 -> silky glide!)
+        // - Hyper-Warp (>10x) -> crisp 5.2 aerodynamic brake so furious warp stops decisively right where you ease off!
         if (vw <= 768 && mobTouchMode === 'vertical') {
           if ((now - mobTouchLastTs) > 60) {
             mobAutoplayArmed = false;
             mobScrollVel *= Math.exp(-dt * 20.0);
           }
         } else {
-          const brakeK = vw > 768
-            ? (Math.abs(mobScrollVel) > 4.2 ? 4.2 : 3.5)
-            : (Math.abs(mobScrollVel) > 4.2 ? 4.9 : 3.9);
+          const curAbs = Math.abs(mobScrollVel);
+          const brakeK = curAbs > 10.0
+            ? 5.2
+            : (vw > 768
+              ? (curAbs > 4.2 ? 4.4 : 3.5)
+              : (curAbs > 4.2 ? 4.9 : 3.9));
           mobScrollVel *= Math.exp(-dt * brakeK);
         }
 
         const absVel = Math.abs(mobScrollVel);
         const hitBoundary = isRev ? (cinemaVirtualTime <= 0.05) : (cinemaVirtualTime >= dur - 0.16);
+
+        // Dual-Gear Hysteresis Shift between Gear 1 (Hardware <video>) & Gear 2 (RAM Hyper-Warp up to 38x!)
+        if (!isHyperWarp && absVel >= getHyperEnterVel() && !hitBoundary) {
+          enterHyperWarpMode(mobScrubState);
+        } else if (isHyperWarp && absVel <= getHyperExitVel() && !hitBoundary && absVel > 0.36) {
+          isHyperWarp = false;
+          mobReseekAttempts = 0;
+          mobLastSeekTs = 0;
+          activateMobVideoDir(mobScrubState);
+        }
 
         // STRONG FORWARD SCROLL -> SEAMLESS AUTOPLAY LATCH (Desktop & Mobile!):
         // When strong forward momentum smoothly decelerates to ~1.18x, atomically transfer into continuous 1.0x Play!
@@ -3722,9 +3913,16 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
         } else if (absVel <= 0.36 || hitBoundary) {
           if (isRev && cinemaVirtualTime <= 0.05) cinemaVirtualTime = 0;
           stopMobScrubClean(now);
+        } else if (isHyperWarp) {
+          // GEAR 2: LIGHTSPEED HYPER-WARP (6.2x..38x) -> Pure 60fps virtual clock + RAM optical cross-dissolve, ZERO DXVA load!
+          cinemaVirtualTime = Math.max(0, Math.min(dur, cinemaVirtualTime + mobScrollVel * dt));
+          smoothProgress = videoTimeToP(cinemaVirtualTime);
+          targetProgress = smoothProgress;
+          virtualScrollY = pToCinemaFrac(smoothProgress) * getMaxScroll();
+          currentScrollY = virtualScrollY;
         } else {
-          // Hardware-safe decode caps: Desktop DXVA <= 5.5x (165fps 720p 0-B-frame = 0 deadlocks!), iPhone VideoToolbox <= 8.5x
-          const maxActiveRate = vw > 768 ? 5.5 : 8.5;
+          // GEAR 1: Hardware-safe decode caps: Desktop DXVA <= 5.5x (165fps 720p 0-B-frame = 0 deadlocks!), iPhone VideoToolbox <= 8.5x
+          const maxActiveRate = getHwMaxRate();
           const desiredRate = Math.max(0.50, Math.min(maxActiveRate, absVel));
           if (vid && Math.abs(desiredRate - mobAppliedRate) > 0.04) {
             mobAppliedRate = desiredRate;
@@ -3913,6 +4111,8 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       window.__cinemaPerf.mobScrollVel = Number(mobScrollVel.toFixed(2));
       window.__cinemaPerf.mobAppliedRate = Number(mobAppliedRate.toFixed(2));
       window.__cinemaPerf.cinemaBoostRate = Number(cinemaBoostRate.toFixed(2));
+      window.__cinemaPerf.isHyperWarp = isHyperWarp;
+      window.__cinemaPerf.virtualSpeed = Number((cinemaMode ? cinemaBoostRate : Math.abs(mobScrollVel)).toFixed(2));
       window.__cinemaPerf.mobAutoplayArmed = mobAutoplayArmed;
       window.__cinemaPerf.mobSwipeStreak = mobSwipeStreak;
       window.__cinemaPerf.mobLivingIdleActive = Boolean(livingRenderer && !isUserScrolling && !mobVideoHoldingFrame && livingRenderer.isActive(smoothProgress));
