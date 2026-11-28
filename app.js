@@ -371,7 +371,6 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       spaceSound.playSwitch(isHudHidden);
     });
   }
-  if (new URLSearchParams(location.search).get('wl') === '1') applyWhiteLabel(true);
 
   // ========================================================================
   // 2. CANVAS RESIZE + 32FPS OPTICAL-FLOW WEBP SUB-FRAME BLENDER (ZERO SEEK SNAPS!)
@@ -3181,9 +3180,10 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   }
   setTimeout(scheduleHorizonPrewarm, 4500);
 
-  // Boot cleanly
+  // Boot cleanly (apply ?wl=1 STRICTLY AFTER all drum/horizon/sound declarations so TDZ crash is impossible!)
   resizeAll();
   updateNavSlider();
   updateHorizonCopy(0, true);
+  if (new URLSearchParams(location.search).get('wl') === '1') applyWhiteLabel(true);
   requestAnimationFrame(tick);
 })();
