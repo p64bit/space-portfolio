@@ -128,7 +128,8 @@ body.is-wl [data-wl-show] { display: flex !important; }
   object-fit: cover;
   will-change: transform, opacity;
 }
-.cinema-video { z-index: 8; opacity: 0; pointer-events: none; transform: translate3d(0, 0, 0) scale(1.035); will-change: transform, opacity; transition: none; }
+/* 1.000x exact scale parity on BOTH Desktop & Mobile so <video> <-> Living WebGL Shader handoff has 0.00px zoom jump! */
+.cinema-video { z-index: 8; opacity: 0; pointer-events: none; transform: translate3d(0, 0, 0) scale(1); will-change: transform, opacity; transition: none; }
 .cinema-video-rev { z-index: 9; }
 /* Keep <video> at opacity: 0.001 while priming/seeking so Safari/Chromium NEVER throttle its GPU decoder,
    and unveil full opacity: 1 ONLY once exact timestamp lock & live frame advance are verified! */
