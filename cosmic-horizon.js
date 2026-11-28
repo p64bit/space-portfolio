@@ -116,13 +116,18 @@ export function createCosmicHorizon(
   canvas,
   { onSelectWorld, onEnterWorld, onHoverSide, onHoverWorld } = {}
 ) {
+  const isMobile = typeof window !== 'undefined' && window.innerWidth <= 768;
+  const SPHERE_SEG_W = isMobile ? 48 : 96;
+  const SPHERE_SEG_H = isMobile ? 32 : 64;
+  let contextLost = false;
+
   const renderer = new THREE.WebGLRenderer({
     canvas,
-    antialias: true,
+    antialias: !isMobile,
     alpha: false,
-    powerPreference: 'high-performance'
+    powerPreference: isMobile ? 'default' : 'high-performance'
   });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2));
   renderer.setSize(
     canvas.clientWidth || window.innerWidth,
     canvas.clientHeight || window.innerHeight,
@@ -131,6 +136,15 @@ export function createCosmicHorizon(
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.08;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+  canvas.addEventListener('webglcontextlost', (e) => {
+    e.preventDefault();
+    contextLost = true;
+  }, false);
+  canvas.addEventListener('webglcontextrestored', () => {
+    contextLost = false;
+    resize();
+  }, false);
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x020409);
@@ -147,41 +161,46 @@ export function createCosmicHorizon(
   camera.position.set(0, BASE_CAM_Y, BASE_CAM_Z);
   camera.lookAt(0, LOOK_TARGET_Y, 0);
 
-  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const maxAniso = isMobile ? 2 : Math.min(8, renderer.capabilities.getMaxAnisotropy());
   const texLoader = new THREE.TextureLoader();
   const loadTex = (path, srgb = true) => {
     const t = texLoader.load(path);
     if (srgb) t.colorSpace = THREE.SRGBColorSpace;
     t.anisotropy = maxAniso;
+    if (isMobile) {
+      t.generateMipmaps = false;
+      t.minFilter = THREE.LinearFilter;
+      t.magFilter = THREE.LinearFilter;
+    }
     return t;
   };
 
-  // Load 4K NASA Planetary & Deep Space Maps
-  const texStars4k = loadTex('media/planets/stars_4k.jpg', true);
+  // Load 1K WebP maps on mobile (397 KB / 14 MB VRAM -> ZERO iOS Safari OOM!) and 4K NASA maps on Desktop!
+  const texStars4k = loadTex(isMobile ? 'media/planets/mob/stars_1k.webp' : 'media/planets/stars_4k.jpg', true);
   texStars4k.wrapS = THREE.RepeatWrapping;
   texStars4k.wrapT = THREE.ClampToEdgeWrapping;
 
-  const texMilkyWay = loadTex('media/planets/milky_way.jpg', true);
+  const texMilkyWay = loadTex(isMobile ? 'media/planets/mob/milky_way_1k.webp' : 'media/planets/milky_way.jpg', true);
   texMilkyWay.wrapS = THREE.RepeatWrapping;
   texMilkyWay.wrapT = THREE.ClampToEdgeWrapping;
 
-  const texEarthDay = loadTex('media/planets/earth_day.jpg', true);
+  const texEarthDay = loadTex(isMobile ? 'media/planets/mob/earth_day_1k.webp' : 'media/planets/earth_day.jpg', true);
   texEarthDay.wrapS = THREE.RepeatWrapping;
   texEarthDay.wrapT = THREE.ClampToEdgeWrapping;
 
-  const texEarthNight = loadTex('media/textures/earth_night_8k.webp?v=71', true);
+  const texEarthNight = loadTex(isMobile ? 'media/planets/mob/earth_night_1k.webp' : 'media/textures/earth_night_8k.webp?v=71', true);
   texEarthNight.wrapS = THREE.RepeatWrapping;
   texEarthNight.wrapT = THREE.ClampToEdgeWrapping;
 
-  const texEarthClouds = loadTex('media/planets/earth_clouds.jpg', false);
+  const texEarthClouds = loadTex(isMobile ? 'media/planets/mob/earth_clouds_1k.webp' : 'media/planets/earth_clouds.jpg', false);
   texEarthClouds.wrapS = THREE.RepeatWrapping;
   texEarthClouds.wrapT = THREE.ClampToEdgeWrapping;
 
-  const texMars = loadTex('media/planets/mars.jpg', true);
+  const texMars = loadTex(isMobile ? 'media/planets/mob/mars_1k.webp' : 'media/planets/mars.jpg', true);
   texMars.wrapS = THREE.RepeatWrapping;
   texMars.wrapT = THREE.ClampToEdgeWrapping;
 
-  const texSun = loadTex('media/planets/sun.jpg', true);
+  const texSun = loadTex(isMobile ? 'media/planets/mob/sun_1k.webp' : 'media/planets/sun.jpg', true);
   texSun.wrapS = THREE.RepeatWrapping;
   texSun.wrapT = THREE.RepeatWrapping;
 
@@ -486,7 +505,7 @@ export function createCosmicHorizon(
       depthWrite: false
     });
 
-    const mesh = new THREE.Mesh(new THREE.SphereGeometry(outerRadius, 96, 64), mat);
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(outerRadius, SPHERE_SEG_W, SPHERE_SEG_H), mat);
     mesh.renderOrder = 4;
     return mesh;
   }
@@ -570,7 +589,7 @@ export function createCosmicHorizon(
       }
     `
   });
-  const earthSphere = new THREE.Mesh(new THREE.SphereGeometry(EARTH_R, 96, 64), earthShaderMat);
+  const earthSphere = new THREE.Mesh(new THREE.SphereGeometry(EARTH_R, SPHERE_SEG_W, SPHERE_SEG_H), earthShaderMat);
   earthSphere.rotation.y = -1.78;
   earthSphere.rotation.x = 0.24;
   earthSphere.renderOrder = 2;
@@ -627,7 +646,7 @@ export function createCosmicHorizon(
     transparent: true,
     depthWrite: false
   });
-  const earthClouds = new THREE.Mesh(new THREE.SphereGeometry(EARTH_R * 1.006, 84, 56), earthCloudMat);
+  const earthClouds = new THREE.Mesh(new THREE.SphereGeometry(EARTH_R * 1.006, isMobile ? 42 : 84, isMobile ? 28 : 56), earthCloudMat);
   earthClouds.rotation.x = 0.24;
   earthClouds.renderOrder = 3;
   earthGroup.add(earthClouds);
@@ -743,7 +762,7 @@ export function createCosmicHorizon(
       }
     `
   });
-  const marsSphere = new THREE.Mesh(new THREE.SphereGeometry(EARTH_R, 96, 64), marsShaderMat);
+  const marsSphere = new THREE.Mesh(new THREE.SphereGeometry(EARTH_R, SPHERE_SEG_W, SPHERE_SEG_H), marsShaderMat);
   marsSphere.rotation.y = 0.65;
   marsSphere.rotation.x = 0.16;
   marsSphere.renderOrder = 2;
@@ -815,7 +834,7 @@ export function createCosmicHorizon(
       }
     `
   });
-  const sunSphere = new THREE.Mesh(new THREE.SphereGeometry(EARTH_R, 96, 64), sunShaderMat);
+  const sunSphere = new THREE.Mesh(new THREE.SphereGeometry(EARTH_R, SPHERE_SEG_W, SPHERE_SEG_H), sunShaderMat);
   sunSphere.renderOrder = 2;
   sunGroup.add(sunSphere);
 
@@ -1130,12 +1149,44 @@ export function createCosmicHorizon(
     return Math.max(size.x, size.y, size.z) * 0.5;
   }
 
-  gltfLoader.load('media/models/tripo_asteroid.glb', (gltf) => {
-    const model = gltf.scene;
-    const half = enhanceTripoPbr(model, 0.64, 1.28);
-    if (half > 0.1) asteroidHalfExtent = half;
-    asteroidModelPivot.add(model);
-  });
+  // Instant crisp procedural fallback asteroid rock so World 4 is NEVER invisible while GLB streams!
+  const fallbackAstGeo = new THREE.IcosahedronGeometry(0.60, 2);
+  const fPos = fallbackAstGeo.attributes.position;
+  for (let i = 0; i < fPos.count; i++) {
+    const vx = fPos.getX(i), vy = fPos.getY(i), vz = fPos.getZ(i);
+    const n = 1.0 + 0.14 * Math.sin(vx * 5.2 + vy * 3.8) + 0.09 * Math.cos(vz * 6.4 - vx * 4.1);
+    fPos.setXYZ(i, vx * n, vy * n * 0.88, vz * n);
+  }
+  fallbackAstGeo.computeVertexNormals();
+  const fallbackAstMesh = new THREE.Mesh(
+    fallbackAstGeo,
+    new THREE.MeshStandardMaterial({
+      map: texAsteroidRock,
+      roughness: 0.92,
+      metalness: 0.08,
+      color: 0x8ea0b2
+    })
+  );
+  fallbackAstMesh.renderOrder = 2;
+  asteroidModelPivot.add(fallbackAstMesh);
+
+  let asteroidGlbRequested = false;
+  function loadAsteroidGlbIfNeeded() {
+    if (asteroidGlbRequested) return;
+    asteroidGlbRequested = true;
+    gltfLoader.load('media/models/tripo_asteroid.glb', (gltf) => {
+      const model = gltf.scene;
+      const half = enhanceTripoPbr(model, 0.64, 1.28);
+      if (half > 0.1) asteroidHalfExtent = half;
+      asteroidModelPivot.remove(fallbackAstMesh);
+      fallbackAstGeo.dispose();
+      fallbackAstMesh.material.dispose();
+      asteroidModelPivot.add(model);
+    }, undefined, () => {
+      // Keep clean procedural fallback asteroid on network error
+    });
+  }
+  if (!isMobile) loadAsteroidGlbIfNeeded();
 
   // ------------------------------------------------------------------------
   // 10. BESPOKE STYLIZED CURVED 3D TYPOGRAPHY BEHIND EVERY PLANET (z = -3.65)
@@ -1168,14 +1219,18 @@ export function createCosmicHorizon(
 
   const TYPO_W = 2400;
   const TYPO_H = 640;
+  const TYPO_SCALE = isMobile ? 0.42 : 0.66;
+  const PHYS_W = Math.round(TYPO_W * TYPO_SCALE);
+  const PHYS_H = Math.round(TYPO_H * TYPO_SCALE);
+
   const scratchCvs = document.createElement('canvas');
-  scratchCvs.width = TYPO_W;
-  scratchCvs.height = TYPO_H;
+  scratchCvs.width = PHYS_W;
+  scratchCvs.height = PHYS_H;
   const scratchCtx = scratchCvs.getContext('2d');
 
   const scratchCvsB = document.createElement('canvas');
-  scratchCvsB.width = TYPO_W;
-  scratchCvsB.height = TYPO_H;
+  scratchCvsB.width = PHYS_W;
+  scratchCvsB.height = PHYS_H;
   const scratchCtxB = scratchCvsB.getContext('2d');
 
   const FONT_DISPLAY = '"Days One", "Tektur", sans-serif';
@@ -1186,14 +1241,20 @@ export function createCosmicHorizon(
 
   // Extra offscreen buffers for true smooth 3D rounded bevel heightfield (G) & 3D extrusion wall (B)
   const heightCvs = document.createElement('canvas');
-  heightCvs.width = TYPO_W;
-  heightCvs.height = TYPO_H;
+  heightCvs.width = PHYS_W;
+  heightCvs.height = PHYS_H;
   const heightCtx = heightCvs.getContext('2d');
 
   const extrudeCvs = document.createElement('canvas');
-  extrudeCvs.width = TYPO_W;
-  extrudeCvs.height = TYPO_H;
+  extrudeCvs.width = PHYS_W;
+  extrudeCvs.height = PHYS_H;
   const extrudeCtx = extrudeCvs.getContext('2d');
+
+  function resetScaledCtx(c) {
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.clearRect(0, 0, PHYS_W, PHYS_H);
+    c.setTransform(TYPO_SCALE, 0, 0, TYPO_SCALE, 0, 0);
+  }
 
   function measureTrackedWidth(ctx, text, trackingPx) {
     if (!text.length) return 0;
@@ -1297,8 +1358,8 @@ export function createCosmicHorizon(
 
   // Extra offscreen buffer used to cleanly apply Mars concentric split & Asteroid seismic fracture to packed RGB mask
   const packCvs = document.createElement('canvas');
-  packCvs.width = TYPO_W;
-  packCvs.height = TYPO_H;
+  packCvs.width = PHYS_W;
+  packCvs.height = PHYS_H;
   const packCtx = packCvs.getContext('2d');
 
   function getAsteroidFracPts(W, cx, cy, arcR) {
@@ -1526,7 +1587,7 @@ export function createCosmicHorizon(
     if (isFront) {
       ctx.save();
       ctx.translate(4, 11);
-      ctx.filter = 'blur(8px)';
+      ctx.filter = `blur(${(8 * TYPO_SCALE).toFixed(1)}px)`;
       traceTaperedRibbon(ctx, pts, (t) => {
         const edgeFade = Math.min(1, (t - tStart) / 0.04, (tEnd - t) / 0.04);
         return widthProfile(t) * 1.15 * Math.max(0, edgeFade);
@@ -1657,7 +1718,7 @@ export function createCosmicHorizon(
     if (isFront) {
       ctx.save();
       ctx.translate(3, 12);
-      ctx.filter = 'blur(9px)';
+      ctx.filter = `blur(${(9 * TYPO_SCALE).toFixed(1)}px)`;
       traceTaperedRibbon(ctx, pts, (t) => {
         const edgeFade = Math.min(1, (t - tStart) / 0.04, (tEnd - t) / 0.04);
         return widthProfile(t) * 1.18 * Math.max(0, edgeFade);
@@ -1755,7 +1816,7 @@ export function createCosmicHorizon(
     if (isFront) {
       ctx.save();
       ctx.translate(2, 6);
-      ctx.filter = 'blur(5px)';
+      ctx.filter = `blur(${(5 * TYPO_SCALE).toFixed(1)}px)`;
       traceTaperedRibbon(ctx, pts, (t) => {
         const edgeFade = Math.min(1, (t - tStart) / 0.04, (tEnd - t) / 0.04);
         return widthProfile(t) * 1.15 * Math.max(0, edgeFade);
@@ -1779,12 +1840,12 @@ export function createCosmicHorizon(
   // Paint FOREGROUND 3D-weaving swoosh/brush crossings + physical pierce rings/craters right over tapered handoffs!
   function paintTypoFrontDecorCanvas(cvs, spec, text) {
     const ctx = cvs.getContext('2d');
-    const W = cvs.width;
-    const H = cvs.height;
+    const W = TYPO_W;
+    const H = TYPO_H;
     const cx = W * 0.5;
     const cy = H * 0.51;
     const arcR = UNIFIED_ARC_R;
-    ctx.clearRect(0, 0, W, H);
+    resetScaledCtx(ctx);
 
     const wIdx = WORLD_ID_TO_INDEX[spec.id] || 0;
     const trackingRatio = text.length > 8 ? 0.044 : 0.062;
@@ -1812,12 +1873,12 @@ export function createCosmicHorizon(
   // Paint bespoke per-world stylized HUD arcs, solar brush swash (back), Doppler swoosh (back), Mars split laser & Asteroid seismic vein!
   function paintTypoDecorCanvas(cvs, spec, text) {
     const ctx = cvs.getContext('2d');
-    const W = cvs.width;
-    const H = cvs.height;
+    const W = TYPO_W;
+    const H = TYPO_H;
     const cx = W * 0.5;
     const cy = H * 0.51;
     const arcR = UNIFIED_ARC_R;
-    ctx.clearRect(0, 0, W, H);
+    resetScaledCtx(ctx);
 
     const wIdx = WORLD_ID_TO_INDEX[spec.id] || 0;
     const trackingRatio = text.length > 8 ? 0.044 : 0.062;
@@ -2070,12 +2131,13 @@ export function createCosmicHorizon(
   //   + Applies Mars concentric curved stencil split, Asteroid seismic fracture & Sun 3D molten drips on Е!
   function paintTypoMaskCanvas(cvs, spec, text) {
     const ctx = cvs.getContext('2d');
-    const W = cvs.width;
-    const H = cvs.height;
+    const W = TYPO_W;
+    const H = TYPO_H;
     const cx = W * 0.5;
     const cy = H * 0.51;
     const arcR = UNIFIED_ARC_R;
     const wIdx = WORLD_ID_TO_INDEX[spec.id] || 0;
+    resetScaledCtx(ctx);
 
     const trackingRatio = text.length > 8 ? 0.044 : 0.062;
     const fontSize = fitFontSize(ctx, text, 400, FONT_DISPLAY, 224, 84, MAX_TITLE_W, trackingRatio);
@@ -2086,7 +2148,7 @@ export function createCosmicHorizon(
     const anchors = getWorldSwashAnchors(wIdx, cx, cy, arcR, halfW);
 
     // 1. Build smooth rounded-corner glyph mask in RED channel (scratchCvs)
-    scratchCtx.clearRect(0, 0, W, H);
+    resetScaledCtx(scratchCtx);
     scratchCtx.save();
     scratchCtx.font = `400 ${fontSize}px ${FONT_DISPLAY}`;
     scratchCtx.lineJoin = 'round';
@@ -2103,47 +2165,47 @@ export function createCosmicHorizon(
     scratchCtx.restore();
 
     // 2. Build inverted exterior silhouette (solid black outside, transparent inside letters) in scratchCvsB
-    scratchCtxB.clearRect(0, 0, W, H);
+    resetScaledCtx(scratchCtxB);
     scratchCtxB.save();
     scratchCtxB.globalCompositeOperation = 'source-over';
     scratchCtxB.fillStyle = '#000000';
     scratchCtxB.fillRect(0, 0, W, H);
     scratchCtxB.globalCompositeOperation = 'destination-out';
-    scratchCtxB.drawImage(scratchCvs, 0, 0);
+    scratchCtxB.drawImage(scratchCvs, 0, 0, W, H);
     scratchCtxB.restore();
 
     // 3. Build true smooth 3D convex pillow-bevel heightfield in GREEN channel (heightCvs)
-    heightCtx.clearRect(0, 0, W, H);
+    resetScaledCtx(heightCtx);
     heightCtx.save();
     heightCtx.fillStyle = '#00ff00';
     heightCtx.fillRect(0, 0, W, H);
 
-    heightCtx.filter = 'blur(22px)';
+    heightCtx.filter = `blur(${(22 * TYPO_SCALE).toFixed(1)}px)`;
     heightCtx.globalAlpha = 0.85;
-    heightCtx.drawImage(scratchCvsB, 0, 0);
+    heightCtx.drawImage(scratchCvsB, 0, 0, W, H);
 
-    heightCtx.filter = 'blur(10px)';
+    heightCtx.filter = `blur(${(10 * TYPO_SCALE).toFixed(1)}px)`;
     heightCtx.globalAlpha = 0.68;
-    heightCtx.drawImage(scratchCvsB, 0, 0);
+    heightCtx.drawImage(scratchCvsB, 0, 0, W, H);
 
-    heightCtx.filter = 'blur(3.5px)';
+    heightCtx.filter = `blur(${(3.5 * TYPO_SCALE).toFixed(1)}px)`;
     heightCtx.globalAlpha = 0.55;
-    heightCtx.drawImage(scratchCvsB, 0, 0);
+    heightCtx.drawImage(scratchCvsB, 0, 0, W, H);
 
     heightCtx.filter = 'none';
     heightCtx.globalAlpha = 1.0;
     heightCtx.globalCompositeOperation = 'destination-in';
-    heightCtx.drawImage(scratchCvs, 0, 0);
+    heightCtx.drawImage(scratchCvs, 0, 0, W, H);
     heightCtx.restore();
 
     // 4. Build physical 3D extruded side-wall thickness in BLUE channel (extrudeCvs)
-    extrudeCtx.clearRect(0, 0, W, H);
+    resetScaledCtx(extrudeCtx);
     extrudeCtx.save();
     extrudeCtx.font = `400 ${fontSize}px ${FONT_DISPLAY}`;
     extrudeCtx.lineJoin = 'round';
     extrudeCtx.lineCap = 'round';
     extrudeCtx.lineWidth = roundPad;
-    const steps = 14;
+    const steps = isMobile ? 8 : 14;
     for (let s = steps; s >= 1; s--) {
       const f = s / steps;
       const dy = f * 18.0;
@@ -2161,20 +2223,22 @@ export function createCosmicHorizon(
 
     // 5. Pack R + G + B cleanly into packCvs first, then apply world-signature 3D splits (Mars & Asteroid)!
     const targetCtx = (wIdx === 1 || wIdx === 4) ? packCtx : ctx;
+    resetScaledCtx(targetCtx);
     targetCtx.save();
     targetCtx.globalCompositeOperation = 'source-over';
     targetCtx.fillStyle = '#000000';
     targetCtx.fillRect(0, 0, W, H);
     targetCtx.globalCompositeOperation = 'lighter';
-    targetCtx.drawImage(scratchCvs, 0, 0);
-    targetCtx.drawImage(heightCvs, 0, 0);
-    targetCtx.drawImage(extrudeCvs, 0, 0);
+    targetCtx.drawImage(scratchCvs, 0, 0, W, H);
+    targetCtx.drawImage(heightCvs, 0, 0, W, H);
+    targetCtx.drawImage(extrudeCvs, 0, 0, W, H);
     targetCtx.restore();
 
     if (wIdx === 1) {
       // MARS: Curved Concentric Stencil Split slicing the thick 3D Martian rock letters cleanly in two!
       const splitR = arcR - 2;
       const splitHalfGap = 5.4;
+      resetScaledCtx(ctx);
       ctx.save();
       ctx.fillStyle = '#000000';
       ctx.fillRect(0, 0, W, H);
@@ -2185,7 +2249,7 @@ export function createCosmicHorizon(
       ctx.rect(0, 0, W, H);
       ctx.arc(cx, cy + arcR, splitR + splitHalfGap, 0, Math.PI * 2, true);
       ctx.clip('evenodd');
-      ctx.drawImage(packCvs, 7.5, -2.5);
+      ctx.drawImage(packCvs, 7.5, -2.5, W, H);
       ctx.restore();
 
       // Lower concentric half shifted -7.5px left, +2.5px down
@@ -2193,13 +2257,14 @@ export function createCosmicHorizon(
       ctx.beginPath();
       ctx.arc(cx, cy + arcR, splitR - splitHalfGap, 0, Math.PI * 2);
       ctx.clip();
-      ctx.drawImage(packCvs, -7.5, 2.5);
+      ctx.drawImage(packCvs, -7.5, 2.5, W, H);
       ctx.restore();
       ctx.restore();
     } else if (wIdx === 4) {
       // ASTEROID: Jagged Curved Seismic Fracture splitting the 3D meteorite stone letters along the fault line!
       const fracPts = getAsteroidFracPts(W, cx, cy, arcR);
       const gap = 4.2;
+      resetScaledCtx(ctx);
       ctx.save();
       ctx.fillStyle = '#000000';
       ctx.fillRect(0, 0, W, H);
@@ -2214,7 +2279,7 @@ export function createCosmicHorizon(
       }
       ctx.closePath();
       ctx.clip();
-      ctx.drawImage(packCvs, -5.5, -2.8);
+      ctx.drawImage(packCvs, -5.5, -2.8, W, H);
       ctx.restore();
 
       // Lower tectonic half shifted +5.5px right, +2.8px down
@@ -2228,7 +2293,7 @@ export function createCosmicHorizon(
       ctx.lineTo(0, H);
       ctx.closePath();
       ctx.clip();
-      ctx.drawImage(packCvs, 5.5, 2.8);
+      ctx.drawImage(packCvs, 5.5, 2.8, W, H);
       ctx.restore();
       ctx.restore();
     }
@@ -2248,33 +2313,36 @@ export function createCosmicHorizon(
     const anchors = computeTypoAnchors(spec, text);
 
     const maskCvs = document.createElement('canvas');
-    maskCvs.width = TYPO_W;
-    maskCvs.height = TYPO_H;
+    maskCvs.width = PHYS_W;
+    maskCvs.height = PHYS_H;
     paintTypoMaskCanvas(maskCvs, spec, text);
     const maskTex = new THREE.CanvasTexture(maskCvs);
     maskTex.colorSpace = THREE.NoColorSpace;
     maskTex.anisotropy = maxAniso;
-    maskTex.minFilter = THREE.LinearMipmapLinearFilter;
+    maskTex.generateMipmaps = false;
+    maskTex.minFilter = THREE.LinearFilter;
     maskTex.magFilter = THREE.LinearFilter;
 
     const decorCvs = document.createElement('canvas');
-    decorCvs.width = TYPO_W;
-    decorCvs.height = TYPO_H;
+    decorCvs.width = PHYS_W;
+    decorCvs.height = PHYS_H;
     paintTypoDecorCanvas(decorCvs, spec, text);
     const decorTex = new THREE.CanvasTexture(decorCvs);
     decorTex.colorSpace = THREE.SRGBColorSpace;
     decorTex.anisotropy = maxAniso;
-    decorTex.minFilter = THREE.LinearMipmapLinearFilter;
+    decorTex.generateMipmaps = false;
+    decorTex.minFilter = THREE.LinearFilter;
     decorTex.magFilter = THREE.LinearFilter;
 
     const frontDecorCvs = document.createElement('canvas');
-    frontDecorCvs.width = TYPO_W;
-    frontDecorCvs.height = TYPO_H;
+    frontDecorCvs.width = PHYS_W;
+    frontDecorCvs.height = PHYS_H;
     paintTypoFrontDecorCanvas(frontDecorCvs, spec, text);
     const frontDecorTex = new THREE.CanvasTexture(frontDecorCvs);
     frontDecorTex.colorSpace = THREE.SRGBColorSpace;
     frontDecorTex.anisotropy = maxAniso;
-    frontDecorTex.minFilter = THREE.LinearMipmapLinearFilter;
+    frontDecorTex.generateMipmaps = false;
+    frontDecorTex.minFilter = THREE.LinearFilter;
     frontDecorTex.magFilter = THREE.LinearFilter;
 
     return { maskCvs, maskTex, decorCvs, decorTex, frontDecorCvs, frontDecorTex, anchors };
@@ -2745,14 +2813,27 @@ export function createCosmicHorizon(
     });
   }
 
+  // Tiny 1x1 transparent placeholder so inactive planets cost 0ms & 0MB until actually visited!
+  const blankTypoTex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1);
+  blankTypoTex.needsUpdate = true;
+  const blankPair = {
+    maskTex: blankTypoTex,
+    decorTex: blankTypoTex,
+    frontDecorTex: blankTypoTex,
+    anchors: {
+      pierceA: new THREE.Vector2(-10, -10),
+      pierceB: new THREE.Vector2(-10, -10),
+      flarePos: new THREE.Vector2(-10, -10)
+    }
+  };
+
   const typoEntries = [];
 
   for (let i = 0; i < WORLD_COUNT; i++) {
     const spec = TYPO_SPECS[i];
-    const std = makeTypoDataPair(spec, spec.text);
-    const wl = spec.wl === spec.text ? std : makeTypoDataPair(spec, spec.wl);
-
-    const mat = createSculptedPlanetTypoMaterial(i, std);
+    // ONLY paint World 0 (Earth · ГЛАВНАЯ) synchronously on boot -> 9x faster init & zero video-end freeze!
+    const std = i === 0 ? makeTypoDataPair(spec, spec.text) : null;
+    const mat = createSculptedPlanetTypoMaterial(i, std || blankPair);
 
     const mesh = new THREE.Mesh(typoGeo, mat);
     mesh.position.set(0, 0.10, -3.65);
@@ -2760,10 +2841,11 @@ export function createCosmicHorizon(
     mesh.visible = i === 0;
     scene.add(mesh);
 
-    typoEntries.push({ spec, std, wl, mat, mesh, isLensedShader: true });
+    typoEntries.push({ spec, std, wl: null, mat, mesh, isLensedShader: true });
   }
 
   function applyTypoTexture(entry, dataPair) {
+    if (!dataPair) return;
     entry.mat.uniforms.uMaskMap.value = dataPair.maskTex;
     entry.mat.uniforms.uDecorMap.value = dataPair.decorTex;
     entry.mat.uniforms.uFrontDecorMap.value = dataPair.frontDecorTex;
@@ -2772,22 +2854,48 @@ export function createCosmicHorizon(
     entry.mat.uniforms.uFlarePos.value.copy(dataPair.anchors.flarePos);
   }
 
+  function ensureTypoBuilt(worldIdx, wlMode = false) {
+    const entry = typoEntries[worldIdx];
+    if (!entry) return;
+    if (wlMode && entry.spec.wl !== entry.spec.text) {
+      if (!entry.wl) {
+        entry.wl = makeTypoDataPair(entry.spec, entry.spec.wl);
+      }
+      if (entry.mat.uniforms.uMaskMap.value !== entry.wl.maskTex) {
+        applyTypoTexture(entry, entry.wl);
+      }
+    } else {
+      if (!entry.std) {
+        entry.std = makeTypoDataPair(entry.spec, entry.spec.text);
+      }
+      if (entry.mat.uniforms.uMaskMap.value !== entry.std.maskTex) {
+        applyTypoTexture(entry, entry.std);
+      }
+    }
+  }
+
   function applyTypoOpacity(entry, opacity) {
     entry.mat.uniforms.uOpacity.value = opacity;
   }
 
-  // Re-paint all 5 smooth rounded 3D sculpted masks, molten drips, pierce anchors & optical flares once Google Fonts finish loading
+  // Re-paint ONLY already-built 3D titles ONCE after web fonts finish loading (never re-paints unbuilt worlds!)
   if (typeof document !== 'undefined' && document.fonts) {
-    const repaintAllTypo = () => {
+    let fontsAlreadyReady = document.fonts.status === 'loaded';
+    let fontRepaintDone = false;
+    const repaintBuiltTypo = () => {
+      if (fontRepaintDone) return;
+      fontRepaintDone = true;
       for (const entry of typoEntries) {
-        entry.std.anchors = computeTypoAnchors(entry.spec, entry.spec.text);
-        paintTypoMaskCanvas(entry.std.maskCvs, entry.spec, entry.spec.text);
-        entry.std.maskTex.needsUpdate = true;
-        paintTypoDecorCanvas(entry.std.decorCvs, entry.spec, entry.spec.text);
-        entry.std.decorTex.needsUpdate = true;
-        paintTypoFrontDecorCanvas(entry.std.frontDecorCvs, entry.spec, entry.spec.text);
-        entry.std.frontDecorTex.needsUpdate = true;
-        if (entry.wl !== entry.std) {
+        if (entry.std) {
+          entry.std.anchors = computeTypoAnchors(entry.spec, entry.spec.text);
+          paintTypoMaskCanvas(entry.std.maskCvs, entry.spec, entry.spec.text);
+          entry.std.maskTex.needsUpdate = true;
+          paintTypoDecorCanvas(entry.std.decorCvs, entry.spec, entry.spec.text);
+          entry.std.decorTex.needsUpdate = true;
+          paintTypoFrontDecorCanvas(entry.std.frontDecorCvs, entry.spec, entry.spec.text);
+          entry.std.frontDecorTex.needsUpdate = true;
+        }
+        if (entry.wl && entry.wl !== entry.std) {
           entry.wl.anchors = computeTypoAnchors(entry.spec, entry.spec.wl);
           paintTypoMaskCanvas(entry.wl.maskCvs, entry.spec, entry.spec.wl);
           entry.wl.maskTex.needsUpdate = true;
@@ -2796,23 +2904,12 @@ export function createCosmicHorizon(
           paintTypoFrontDecorCanvas(entry.wl.frontDecorCvs, entry.spec, entry.spec.wl);
           entry.wl.frontDecorTex.needsUpdate = true;
         }
-        const activePair = entry.mat.uniforms.uMaskMap.value === entry.wl.maskTex ? entry.wl : entry.std;
-        applyTypoTexture(entry, activePair);
+        const activePair = (isWhiteLabel && entry.wl) ? entry.wl : entry.std;
+        if (activePair) applyTypoTexture(entry, activePair);
       }
     };
-    if (typeof document.fonts.load === 'function') {
-      Promise.all([
-        document.fonts.load('400 120px "Days One"', 'ГЛАВНАЯ'),
-        document.fonts.load('400 120px "Days One"', 'WHITE-LABEL'),
-        document.fonts.load('400 120px "Days One"', 'ПРИМЕРЫ ПРАЙС КТО Я'),
-        document.fonts.load('600 22px "JetBrains Mono"', 'ORBIT 01')
-      ]).then(repaintAllTypo).catch(() => {});
-    }
-    if (document.fonts.ready && typeof document.fonts.ready.then === 'function') {
-      document.fonts.ready.then(repaintAllTypo).catch(() => {});
-    }
-    if (typeof document.fonts.addEventListener === 'function') {
-      document.fonts.addEventListener('loadingdone', repaintAllTypo);
+    if (!fontsAlreadyReady && document.fonts.ready && typeof document.fonts.ready.then === 'function') {
+      document.fonts.ready.then(repaintBuiltTypo).catch(() => {});
     }
   }
 
@@ -3014,8 +3111,11 @@ export function createCosmicHorizon(
     const next = Boolean(wl);
     if (next === isWhiteLabel) return;
     isWhiteLabel = next;
-    for (const entry of typoEntries) {
-      applyTypoTexture(entry, isWhiteLabel ? entry.wl : entry.std);
+    ensureTypoBuilt(activeIndex, isWhiteLabel);
+    for (let i = 0; i < typoEntries.length; i++) {
+      const entry = typoEntries[i];
+      if (isWhiteLabel && entry.wl) applyTypoTexture(entry, entry.wl);
+      else if (!isWhiteLabel && entry.std) applyTypoTexture(entry, entry.std);
     }
   }
 
@@ -3026,6 +3126,8 @@ export function createCosmicHorizon(
     const shortestDelta = wrapSigned(targetIdx - curTargetMod, WORLD_COUNT);
     orbitalTarget += shortestDelta;
     activeIndex = targetIdx;
+    ensureTypoBuilt(targetIdx, isWhiteLabel);
+    if (targetIdx === 4) loadAsteroidGlbIfNeeded();
   }
 
   // ------------------------------------------------------------------------
@@ -3245,7 +3347,7 @@ export function createCosmicHorizon(
     const h = Math.max(1, canvas.clientHeight || window.innerHeight);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2);
     renderer.setPixelRatio(dpr);
     renderer.setSize(w, h, false);
     starMat.uniforms.uPixelRatio.value = dpr;
@@ -3300,6 +3402,7 @@ export function createCosmicHorizon(
       const effTypoWeight = typoWeight * typoEnter;
       typo.mesh.visible = effTypoWeight > 0.004;
       if (typo.mesh.visible) {
+        ensureTypoBuilt(i, isWhiteLabel);
         const hoverLift = 1.0 + hoverLevels[i] * 0.10;
         applyTypoOpacity(typo, Math.min(1.0, effTypoWeight * 0.96 * hoverLift));
         typo.mesh.position.x = -d * (pm.portraitFactor > 0.05 ? 1.55 : 2.15);
@@ -3475,6 +3578,7 @@ export function createCosmicHorizon(
   }
 
   function render(dt, nowSec, mx = 0, my = 0) {
+    if (contextLost) return;
     const nowPerf = performance.now();
     const gapMs = nowPerf - lastRenderPerfMs;
     lastRenderPerfMs = nowPerf;

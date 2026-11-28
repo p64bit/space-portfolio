@@ -9,13 +9,16 @@
    - Zero em-dashes in UI text
    ========================================================================== */
 
-import { createCosmicHorizon } from './cosmic-horizon.js?v=99';
-import { initLivingFX } from './living-fx.js?v=81';
+import { createCosmicHorizon } from './cosmic-horizon.js?v=102';
+import { initLivingFX } from './living-fx.js?v=102';
 import { createLivingSceneRenderer } from './living-scene-shader.js?v=71';
 import { createSpaceSoundEngine } from './sound-engine.js?v=99';
 
 (() => {
   'use strict';
+  if (typeof history !== 'undefined' && 'scrollRestoration' in history) {
+    try { history.scrollRestoration = 'manual'; } catch (_) {}
+  }
 
   const TOTAL_FRAMES = 1808;
   const DURATION_SEC = 56.52;
@@ -374,10 +377,22 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   // ========================================================================
   const frames = new Array(TOTAL_FRAMES);
   const frameRequested = new Uint8Array(TOTAL_FRAMES);
+  const isAnchorFrame = new Uint8Array(TOTAL_FRAMES);
+  // Mark ~52 permanent keyframe anchors across the whole route + key chapter centers so distant jumps are ALWAYS instant!
+  for (let i = 0; i < TOTAL_FRAMES; i += 38) isAnchorFrame[i] = 1;
+  isAnchorFrame[TOTAL_FRAMES - 1] = 1;
+  [0.00, 0.12, 0.282, 0.362, 0.440, 0.538, 0.575, 0.605, 0.745, 0.905, 0.96, 0.99].forEach((cp) => {
+    const ci = Math.max(0, Math.min(TOTAL_FRAMES - 1, Math.round(cp * (TOTAL_FRAMES - 1))));
+    isAnchorFrame[ci] = 1;
+  });
+
   let loadedCount = 0;
+  let liveNonAnchorCount = 0;
   let maxFramesReady = TOTAL_FRAMES;
   let lastRenderKey = '';
   let programmaticScrollUntil = 0;
+  let lastScrollActivityTs = 0;
+  let isUserScrolling = false;
 
   // Dual-Clock Hybrid Cinema State (100% immune to iOS Safari seek resets & 00:00 flash!)
   let cinemaVirtualTime = 0;
@@ -390,6 +405,25 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   let cinemaDesyncRecoveries = 0;
   let lastEnsureFrameIdx = -999;
 
+  // Bounded LRU Evictor: prevents 6.6 GB bitmap memory leak -> ZERO iOS Safari OOM tab reloads & ZERO scroll GC stutters!
+  function evictDistantFrames(centerIdx) {
+    const isMob = vw <= 768;
+    const maxNonAnchors = isMob ? 52 : 220;
+    if (liveNonAnchorCount <= maxNonAnchors) return;
+    const keepRadius = isMob ? 34 : 110;
+    for (let i = 0; i < TOTAL_FRAMES && liveNonAnchorCount > maxNonAnchors * 0.72; i++) {
+      if (isAnchorFrame[i] || !frames[i]) continue;
+      if (Math.abs(i - centerIdx) > keepRadius) {
+        const oldImg = frames[i];
+        oldImg.onload = null;
+        oldImg.onerror = null;
+        frames[i] = undefined;
+        frameRequested[i] = 0;
+        liveNonAnchorCount = Math.max(0, liveNonAnchorCount - 1);
+      }
+    }
+  }
+
   function requestFrameIdx(idx, highPriority = false) {
     if (idx < 0 || idx >= TOTAL_FRAMES || frameRequested[idx]) return false;
     frameRequested[idx] = 1;
@@ -399,6 +433,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       try { img.fetchPriority = 'high'; } catch (_) {}
     }
     img.onload = () => {
+      if (!frames[idx] && !isAnchorFrame[idx]) liveNonAnchorCount++;
       frames[idx] = img;
       loadedCount++;
       if (idx === 0 || highPriority) {
@@ -409,8 +444,8 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       }
     };
     img.onerror = () => {
-      if (idx < maxFramesReady) maxFramesReady = idx;
-      loadedCount++;
+      // NEVER shrink maxFramesReady on transient error! Allow clean retry on next visit while nearest anchor renders seamlessly.
+      frameRequested[idx] = 0;
     };
     img.src = FRAME_URL(idx + 1);
     return true;
@@ -424,8 +459,9 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     requestFrameIdx(idx + 1, true);
     requestFrameIdx(idx + 2, false);
     requestFrameIdx(idx + 4, false);
-    requestFrameIdx(idx + 7, false);
     requestFrameIdx(idx - 1, false);
+    if (vw > 768) requestFrameIdx(idx + 7, false);
+    evictDistantFrames(idx);
   }
 
   // Offscreen GPU buffer for Black Hole 5-Act Cinematic FX (Glitch / Impact Zoom / Tremor / Edge Break)
@@ -455,8 +491,8 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   let bhCanvasOverlayOnCinema = false;
   let cinemaPendingSeek = -1;
 
-  function setNativeScroll(y) {
-    programmaticScrollUntil = performance.now() + 180;
+  function setNativeScroll(y, lockMs = 220) {
+    programmaticScrollUntil = Math.max(programmaticScrollUntil, performance.now() + lockMs);
     window.scrollTo(0, y);
   }
 
@@ -465,14 +501,24 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     return t * t * (3 - 2 * t);
   }
 
-  function getCoverMetrics(srcW, srcH, cw, ch, zoom = 1) {
+  // Mobile portrait smart camera framing: gently lifts Astronaut (sitting at y=58%..86% in 16:9 source)
+  // straight into the open center stage (y=42%..70%) between the upper radial drum & sleek bottom dock!
+  function getMobAstronautLift(p) {
+    if (vw > 768) return 0;
+    return smoothstep(0.554, 0.568, p) * (1 - smoothstep(0.624, 0.642, p));
+  }
+
+  function getCoverMetrics(srcW, srcH, cw, ch, zoom = 1, p = smoothProgress) {
+    const astroLift = getMobAstronautLift(p);
+    const effZoom = zoom * (1 + astroLift * 0.14);
     const ir = srcW / Math.max(1, srcH);
     const cr = cw / Math.max(1, ch);
     let dw, dh;
-    if (cr > ir) { dw = cw * zoom; dh = (cw / ir) * zoom; }
-    else { dh = ch * zoom; dw = (ch * ir) * zoom; }
+    if (cr > ir) { dw = cw * effZoom; dh = (cw / ir) * effZoom; }
+    else { dh = ch * effZoom; dw = (ch * ir) * effZoom; }
     const dx = (cw - dw) * 0.5;
-    const dy = (ch - dh) * 0.5;
+    // Shift image upward on mobile during Astronaut shots so full figure + Black Hole arch are 100% unobstructed!
+    const dy = (ch - dh) * 0.5 - ch * 0.088 * astroLift;
     return { dw, dh, dx, dy };
   }
 
@@ -494,7 +540,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     const img0 = findNearestLoaded(i0);
     if (!img0) return false;
 
-    const m = getCoverMetrics(img0.naturalWidth, img0.naturalHeight, cw, ch, zoom);
+    const m = getCoverMetrics(img0.naturalWidth, img0.naturalHeight, cw, ch, zoom, p);
     targetCtx.globalAlpha = 1;
     targetCtx.drawImage(img0, m.dx, m.dy, m.dw, m.dh);
 
@@ -651,7 +697,8 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
 
     const fxActive = bhFxElapsed < bhFxDur && bhFxType !== 'none';
     const hasOngoingBhFx = bhTremorCur > 0.015 || bhEdgeBreakCur > 0.015;
-    const inLivingScene = !cinemaMode && Boolean(livingRenderer && livingRenderer.isActive(p));
+    // Skip heavy WebGL flow shader during rapid scroll OR mobile Astronaut pan (keeps scrolling butter-smooth 60fps & Astronaut framed cleanly!)
+    const inLivingScene = !cinemaMode && !isUserScrolling && getMobAstronautLift(p) < 0.02 && Boolean(livingRenderer && livingRenderer.isActive(p));
     const needDynamic = fxActive || hasOngoingBhFx || inLivingScene || cinemaMode;
 
     const quantP = Math.round(p * 32000);
@@ -882,21 +929,29 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   function buildLoadOrder() {
     const order = [], seen = new Uint8Array(TOTAL_FRAMES);
     const push = (i) => { if (i >= 0 && i < TOTAL_FRAMES && !seen[i]) { seen[i] = 1; order.push(i); } };
-    for (let i = 0; i < 48; i++) push(i);
-    for (let s = 64; s >= 1; s = s >> 1) for (let i = 0; i < TOTAL_FRAMES; i += s) push(i);
+    // Always prioritize permanent keyframe anchors first (covers entire 0..1 timeline in ~52 frames!)
+    for (let i = 0; i < TOTAL_FRAMES; i++) if (isAnchorFrame[i]) push(i);
+    // On desktop, follow with dense progressive frames (mobile stays on anchor skeleton + on-demand sliding window!)
+    if (window.innerWidth > 768) {
+      for (let i = 0; i < 36; i++) push(i);
+      for (let s = 32; s >= 2; s = s >> 1) for (let i = 0; i < TOTAL_FRAMES; i += s) push(i);
+    }
     return order;
   }
 
   const loadQueue = buildLoadOrder();
   let queuePos = 0;
   let webpActiveWorkers = 0;
-  const CONCURRENCY = 4; // Capped at 4 (was 20!) so WebP prefetch NEVER starves Chrome's 6-socket HTTP pool or <video> decoder!
+  const getPreloadConcurrency = () => (vw <= 768 ? 2 : 3);
 
   function loadNextFrame() {
-    if (cinemaMode || queuePos >= loadQueue.length) return;
+    if (cinemaMode || isUserScrolling || queuePos >= loadQueue.length) return;
+    // Cap background preload density so memory NEVER bloats (local sliding window handles exact frames on demand!)
+    if (vw > 768 && liveNonAnchorCount >= 180) return;
     let idx = -1;
     while (queuePos < loadQueue.length) {
       const cand = loadQueue[queuePos++];
+      if (vw <= 768 && !isAnchorFrame[cand]) continue;
       if (!frameRequested[cand]) { idx = cand; break; }
     }
     if (idx < 0) return;
@@ -906,9 +961,10 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     img.decoding = 'async';
     const done = () => {
       webpActiveWorkers = Math.max(0, webpActiveWorkers - 1);
-      if (!cinemaMode) loadNextFrame();
+      if (!cinemaMode && !isUserScrolling) loadNextFrame();
     };
     img.onload = () => {
+      if (!frames[idx] && !isAnchorFrame[idx]) liveNonAnchorCount++;
       frames[idx] = img;
       loadedCount++;
       if (idx === 0) {
@@ -918,15 +974,15 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       done();
     };
     img.onerror = () => {
-      if (idx < maxFramesReady) maxFramesReady = idx;
-      loadedCount++;
+      frameRequested[idx] = 0;
       done();
     };
     img.src = FRAME_URL(idx + 1);
   }
   function resumeWebpPreloader() {
-    if (cinemaMode || queuePos >= loadQueue.length) return;
-    while (webpActiveWorkers < CONCURRENCY && queuePos < loadQueue.length) {
+    if (cinemaMode || isUserScrolling || queuePos >= loadQueue.length) return;
+    const lim = getPreloadConcurrency();
+    while (webpActiveWorkers < lim && queuePos < loadQueue.length) {
       loadNextFrame();
     }
   }
@@ -1045,8 +1101,9 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     vw = window.innerWidth;
     vh = window.innerHeight;
     dpr = Math.min(window.devicePixelRatio || 1, 2);
-    videoCanvas.width = Math.round(vw * Math.min(dpr, 1.5));
-    videoCanvas.height = Math.round(vh * Math.min(dpr, 1.5));
+    const canvasDpr = vw <= 768 ? Math.min(dpr, 1.25) : Math.min(dpr, 1.5);
+    videoCanvas.width = Math.round(vw * canvasDpr);
+    videoCanvas.height = Math.round(vh * canvasDpr);
     glitchCanvas.width = videoCanvas.width;
     glitchCanvas.height = videoCanvas.height;
     if (fxCanvas) {
@@ -1137,7 +1194,11 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   // Track exact user scrolling/motion timestamps so global translucent Start pill appears ONLY when standing still!
   let lastMotionTs = performance.now() - 600;
   let prevPillProgress = -1;
-  const markUserMotion = () => { lastMotionTs = performance.now(); };
+  const markUserMotion = () => {
+    const t = performance.now();
+    lastMotionTs = t;
+    lastScrollActivityTs = t;
+  };
 
   // Sync native scrollbar / touch drag cleanly (ignoring async echoes from programmatic scrollTo!)
   window.addEventListener('scroll', () => {
@@ -1267,7 +1328,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     }, 220);
   }
 
-  function setCinemaMode(on) {
+  function setCinemaMode(on, forFinale = false) {
     const next = Boolean(on);
     cinemaMode = next;
     cinemaSyncToken++;
@@ -1294,7 +1355,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       document.body.classList.remove('is-cinema-ready');
 
       if (smoothProgress > 0.96) {
-        smoothProgress = 0; targetProgress = 0; virtualScrollY = 0; currentScrollY = 0; setNativeScroll(0);
+        smoothProgress = 0; targetProgress = 0; virtualScrollY = 0; currentScrollY = 0; setNativeScroll(0, 320);
       }
       const startP = smoothProgress;
       cinemaVirtualTime = Math.max(0, Math.min(getActiveCinemaDur() - 0.15, pToVideoTime(startP)));
@@ -1351,13 +1412,15 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       bhCanvasOverlayOnCinema = false;
       cinemaPendingSeek = -1;
       videoCanvas.classList.remove('is-glitching');
-      // ALWAYS anchor pause position to authoritative cinemaVirtualTime (NEVER a stale/zero video.currentTime!)
-      const p = videoTimeToP(cinemaVirtualTime);
-      targetProgress = p; smoothProgress = p;
-      virtualScrollY = pToCinemaFrac(p) * getMaxScroll(); currentScrollY = virtualScrollY;
-      setNativeScroll(virtualScrollY);
-      ensureFramesAroundP(p);
-      scheduleHiddenVideoPreSeek(p);
+      if (!forFinale) {
+        // ALWAYS anchor pause position to authoritative cinemaVirtualTime (NEVER a stale/zero video.currentTime!)
+        const p = videoTimeToP(cinemaVirtualTime);
+        targetProgress = p; smoothProgress = p;
+        virtualScrollY = pToCinemaFrac(p) * getMaxScroll(); currentScrollY = virtualScrollY;
+        setNativeScroll(virtualScrollY, 320);
+        ensureFramesAroundP(p);
+        scheduleHiddenVideoPreSeek(p);
+      }
       attachCinemaBlobIfIdle();
       resumeWebpPreloader();
     }
@@ -1440,7 +1503,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     monolithSheetExpanded = Boolean(exp);
     if (monolithCardEl) monolithCardEl.classList.toggle('is-sheet-expanded', monolithSheetExpanded);
     if (monolithSheetToggle) monolithSheetToggle.setAttribute('aria-expanded', String(monolithSheetExpanded));
-    if (monolithSheetLbl) monolithSheetLbl.textContent = monolithSheetExpanded ? 'Свернуть ⌄' : 'График и срок ⌃';
+    if (monolithSheetLbl) monolithSheetLbl.textContent = monolithSheetExpanded ? 'Свернуть ⌄' : 'Калькулятор ⌃';
     if (playSfx) spaceSound.playSwitch(monolithSheetExpanded);
   }
   if (monolithSheetToggle) {
@@ -1473,8 +1536,8 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     }, { passive: true });
   }
   cinemaVideo.addEventListener('ended', () => {
-    if (cinemaMode && cinemaVirtualTime >= getActiveCinemaDur() - 3.0) {
-      setCinemaMode(false);
+    if (cinemaMode && cinemaVirtualTime >= getActiveCinemaDur() - 4.0) {
+      setCinemaMode(false, true);
       jumpToProgress(1.0, true);
     }
   });
@@ -1581,23 +1644,43 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
 
   function jumpToProgress(p, instant = false) {
     const clamped = Math.max(0, Math.min(1, p));
-    if (cinemaMode) setCinemaMode(false);
+    if (cinemaMode) setCinemaMode(false, clamped >= 0.985);
     suppressWarpCardSfxUntil = performance.now() + 900;
+
+    // Immediately close 3D Horizon synchronously BEFORE native scroll so iOS Safari NEVER bounces back to 100%!
+    const wasHorizonOpen = horizonFinale.classList.contains('is-open');
+    if (clamped < 0.98 && wasHorizonOpen) {
+      horizonFinale.classList.remove('is-open');
+      document.body.classList.remove('w11-open');
+      horizonFinale.setAttribute('aria-hidden', 'true');
+      finaleEnterAnim = 0;
+      if (hzHoverCue) hzHoverCue.classList.remove('is-visible');
+      horizonFinale.classList.remove('is-hovering-center');
+    }
 
     const scrollFrac = clamped <= 0.001 ? 0 : clamped >= 0.999 ? 1 : pToCinemaFrac(clamped);
     const dest = scrollFrac * getMaxScroll();
-    const useInstant = instant || vw <= 768 || horizonFinale.classList.contains('is-open') || clamped === 0 || clamped >= 0.99;
+    const useInstant = instant || vw <= 768 || wasHorizonOpen || clamped === 0 || clamped >= 0.99;
     virtualScrollY = dest;
     if (useInstant) {
       currentScrollY = dest;
       targetProgress = clamped;
       smoothProgress = clamped;
       cinemaVirtualTime = pToVideoTime(clamped);
-      setNativeScroll(dest);
+      const lockMs = (wasHorizonOpen || vw <= 768) ? 520 : 260;
+      setNativeScroll(dest, lockMs);
+      // Double-confirm scroll position on next frame in case iOS Safari momentum swallowed the first scrollTo!
+      if (wasHorizonOpen || vw <= 768) {
+        requestAnimationFrame(() => {
+          if (!cinemaMode && Math.abs(window.scrollY - dest) > 12 && Math.abs(targetProgress - clamped) < 0.01) {
+            setNativeScroll(dest, 320);
+          }
+        });
+      }
     }
     ensureFramesAroundP(clamped);
     // Pre-seek hidden paused <video> right after jumping to any chapter so hitting "Кино 60fps" starts in 0ms!
-    scheduleHiddenVideoPreSeek(clamped);
+    if (clamped < 0.98) scheduleHiddenVideoPreSeek(clamped);
   }
 
   document.querySelectorAll('[data-jump]').forEach(btn => {
@@ -1704,9 +1787,10 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       horizonFinale.setAttribute('aria-hidden', String(!finaleOpen));
       if (finaleOpen) {
         if (!horizonEngine) initHorizon3D();
+        if (horizonEngine && horizonEngine.resize) horizonEngine.resize();
         if (horizonEngine && horizonEngine.resetDive) horizonEngine.resetDive();
         // When jumping straight to 1.0 (e.g. Cinema end or nav button), gracefully glide Earth up from horizon!
-        finaleEnterAnim = p >= 0.998 ? 0.08 : rawMatchT;
+        finaleEnterAnim = p >= 0.998 ? 0.14 : rawMatchT;
         if (p >= 0.982 && p < 0.998 && hzIndex !== 0) {
           selectHorizonWorld(0);
         } else {
@@ -1719,8 +1803,8 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       }
     }
 
-    // Pre-initialize 3D Earth early (p >= 0.955) so GPU textures & shaders are 100% hot before handoff!
-    if (p >= 0.955 && !horizonEngine) initHorizon3D();
+    // Pre-initialize lightweight 3D Earth early (p >= 0.91) so 1K/4K textures stream cleanly BEFORE clouds part!
+    if (p >= 0.91 && !horizonEngine) initHorizon3D();
 
     // Advance smooth dolly-rise ALWAYS whenever Finale opens (NEVER gets stuck on bare Earth when scrolling past p=0.985!)
     if (finaleOpen) {
@@ -2177,17 +2261,17 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       const abs = Math.abs(d);
       const focus = Math.max(0, 1 - abs * 2.0); // 1.0 dead-center, 0.0 at >= 0.5 away
 
-      // Juicy in-the-moment Pop-Zoom (Desktop + Native Compact Curved Mobile Radial Drum!)
+      // Juicy in-the-moment Pop-Zoom (Desktop + Compact Upper Curved Mobile Radial Drum!)
       const scale = isMobDial
-        ? (0.80 + focus * 0.22 + focus * popVal * 0.12)
+        ? (0.78 + focus * 0.22 + focus * popVal * 0.10)
         : (0.85 + focus * 0.27 + focus * popVal * 0.16);
-      const angleDeg = d * (isMobDial ? 9.5 : 11.2) + velTilt * (1 - focus * 0.6);
+      const angleDeg = d * (isMobDial ? 8.0 : 11.2) + velTilt * (1 - focus * 0.6);
       const arcX = isMobDial
-        ? Math.min(42, abs * abs * 9.5) - focus * (2 + popVal * 4)
+        ? Math.min(34, abs * abs * 7.5) - focus * (2 + popVal * 3)
         : Math.min(76, abs * abs * 14.5) - focus * (4 + popVal * 6);
-      const arcY = d * (isMobDial ? 35 : 49);
-      const blurPx = Math.min(isMobDial ? 2.4 : 4.2, Math.pow(abs, 1.55) * 0.44);
-      const opacity = Math.max(0, Math.min(1, 1 - Math.pow(abs / (isMobDial ? 2.0 : 2.55), 1.55)));
+      const arcY = d * (isMobDial ? 28 : 49);
+      const blurPx = Math.min(isMobDial ? 1.8 : 4.2, Math.pow(abs, 1.55) * 0.40);
+      const opacity = Math.max(0, Math.min(1, 1 - Math.pow(abs / (isMobDial ? 1.75 : 2.55), 1.55)));
 
       node.style.transform = `translate3d(${arcX.toFixed(1)}px, calc(-50% + ${arcY.toFixed(1)}px), 0) rotate(${angleDeg.toFixed(2)}deg) scale(${scale.toFixed(3)})`;
       node.style.filter = (!cinemaMode && blurPx > 0.05) ? `blur(${blurPx.toFixed(2)}px)` : 'none';
@@ -2737,78 +2821,82 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       virtualScrollY = pToCinemaFrac(smoothProgress) * maxS;
       currentScrollY = virtualScrollY;
 
-      if (cinemaVirtualTime >= dur - 0.14) {
-        setCinemaMode(false);
+      if ((cinemaVideo && cinemaVideo.ended && cinemaVirtualTime >= dur - 4.0) || cinemaVirtualTime >= dur - 0.16 || smoothProgress >= 0.992) {
+        setCinemaMode(false, true);
         jumpToProgress(1.0, true);
       }
 
-      updateBhTimelineCues(smoothProgress);
+      if (cinemaMode) {
+        updateBhTimelineCues(smoothProgress);
 
-      const inBhZone = smoothProgress >= 0.515 && smoothProgress <= 0.635;
-      if (!inBhZone) {
-        bhTargetZoom = 1.0;
-        bhTremorTarget = 0;
-        bhEdgeBreakTarget = 0;
-      }
+        const inBhZone = smoothProgress >= 0.515 && smoothProgress <= 0.635;
+        if (!inBhZone) {
+          bhTargetZoom = 1.0;
+          bhTremorTarget = 0;
+          bhEdgeBreakTarget = 0;
+        }
 
-      if (bhFxElapsed < bhFxDur) bhFxElapsed += dt;
-      bhCurZoom += (bhTargetZoom - bhCurZoom) * Math.min(1, dt * 8.5);
-      bhTremorCur += (bhTremorTarget - bhTremorCur) * Math.min(1, dt * 6.5);
-      bhEdgeBreakCur += (bhEdgeBreakTarget - bhEdgeBreakCur) * Math.min(1, dt * 7.5);
+        if (bhFxElapsed < bhFxDur) bhFxElapsed += dt;
+        bhCurZoom += (bhTargetZoom - bhCurZoom) * Math.min(1, dt * 8.5);
+        bhTremorCur += (bhTremorTarget - bhTremorCur) * Math.min(1, dt * 6.5);
+        bhEdgeBreakCur += (bhEdgeBreakTarget - bhEdgeBreakCur) * Math.min(1, dt * 7.5);
 
-      const needCinemaCanvasGlitch =
-        (bhFxElapsed < bhFxDur && bhFxType === 'glitch') ||
-        bhEdgeBreakCur > 0.025;
+        const needCinemaCanvasGlitch =
+          (bhFxElapsed < bhFxDur && bhFxType === 'glitch') ||
+          bhEdgeBreakCur > 0.025;
 
-      if (!cinemaVideoSynced) {
-        // Smooth WebP canvas playback while <video> seeks/buffers behind it (zero 00:00 Hero waterfall flash!)
-        bhCanvasOverlayOnCinema = false;
-        videoCanvas.classList.remove('is-glitching');
-        ensureFramesAroundP(smoothProgress);
-        drawFrameForProgress(Math.max(0, Math.min(0.999, smoothProgress)), bhCurZoom, nowSec);
-      } else if (needCinemaCanvasGlitch) {
-        bhCanvasOverlayOnCinema = true;
-        videoCanvas.classList.add('is-glitching');
-        drawFrameForProgress(smoothProgress, bhCurZoom, nowSec);
-      } else {
-        if (bhCanvasOverlayOnCinema) {
+        if (!cinemaVideoSynced) {
+          // Smooth WebP canvas playback while <video> seeks/buffers behind it (zero 00:00 Hero waterfall flash!)
           bhCanvasOverlayOnCinema = false;
           videoCanvas.classList.remove('is-glitching');
-        }
-        // Native 60fps GPU hardware transform on <video> for Impact Zoom + Gravity Tremor (ZERO canvas copies!)
-        let vidExtraZoom = 0;
-        let vidShakeX = 0;
-        let vidShakeY = 0;
-        let vidRoll = 0;
-        if (bhFxElapsed < bhFxDur && bhFxType !== 'none' && bhFxType !== 'glitch') {
-          const u = Math.max(0, Math.min(1, bhFxElapsed / bhFxDur));
-          const decay = Math.exp(-u * 6.8);
-          if (bhFxType === 'impact_zoom') {
-            vidExtraZoom = u < 0.22
-              ? Math.pow(u / 0.22, 0.42) * 0.085
-              : Math.pow(1 - (u - 0.22) / 0.78, 1.8) * 0.085;
-            vidShakeX = Math.sin(u * 42) * 3.0 * decay;
-            vidShakeY = Math.cos(u * 38) * 3.4 * decay;
-          } else {
-            const mult = bhFxType === 'impact_overload' ? 1.25 : 1.0;
-            vidExtraZoom = Math.sin(u * Math.PI) * 0.018 * decay * mult;
-            vidShakeX = Math.sin(u * 48) * 3.8 * decay * mult;
-            vidShakeY = Math.cos(u * 44) * 4.2 * decay * mult;
+          ensureFramesAroundP(smoothProgress);
+          drawFrameForProgress(Math.max(0, Math.min(0.999, smoothProgress)), bhCurZoom, nowSec);
+        } else if (needCinemaCanvasGlitch) {
+          bhCanvasOverlayOnCinema = true;
+          videoCanvas.classList.add('is-glitching');
+          drawFrameForProgress(smoothProgress, bhCurZoom, nowSec);
+        } else {
+          if (bhCanvasOverlayOnCinema) {
+            bhCanvasOverlayOnCinema = false;
+            videoCanvas.classList.remove('is-glitching');
           }
-        }
-        if (bhTremorCur > 0.015) {
-          const amp = bhTremorCur <= 1.05 ? bhTremorCur * 1.35 : 1.35 + (bhTremorCur - 1.0) * 1.25;
-          vidShakeX += (Math.sin(nowSec * 22.0) * 0.55 + Math.sin(nowSec * 37.5) * 0.30 + Math.cos(nowSec * 53.0) * 0.15) * amp;
-          vidShakeY += (Math.cos(nowSec * 25.4) * 0.55 + Math.sin(nowSec * 41.2) * 0.30 + Math.sin(nowSec * 58.6) * 0.15) * amp;
-          if (bhTremorCur > 1.05) {
-            vidRoll = (Math.sin(nowSec * 16.5) * 0.65 + Math.cos(nowSec * 31.0) * 0.35) * 0.12 * (bhTremorCur - 1.0);
+          // Native 60fps GPU hardware transform on <video> for Impact Zoom + Gravity Tremor + Mobile Astronaut Centering!
+          let vidExtraZoom = 0;
+          let vidShakeX = 0;
+          let vidShakeY = 0;
+          let vidRoll = 0;
+          const mobAstroLift = getMobAstronautLift(smoothProgress);
+          if (bhFxElapsed < bhFxDur && bhFxType !== 'none' && bhFxType !== 'glitch') {
+            const u = Math.max(0, Math.min(1, bhFxElapsed / bhFxDur));
+            const decay = Math.exp(-u * 6.8);
+            if (bhFxType === 'impact_zoom') {
+              vidExtraZoom = u < 0.22
+                ? Math.pow(u / 0.22, 0.42) * 0.085
+                : Math.pow(1 - (u - 0.22) / 0.78, 1.8) * 0.085;
+              vidShakeX = Math.sin(u * 42) * 3.0 * decay;
+              vidShakeY = Math.cos(u * 38) * 3.4 * decay;
+            } else {
+              const mult = bhFxType === 'impact_overload' ? 1.25 : 1.0;
+              vidExtraZoom = Math.sin(u * Math.PI) * 0.018 * decay * mult;
+              vidShakeX = Math.sin(u * 48) * 3.8 * decay * mult;
+              vidShakeY = Math.cos(u * 44) * 4.2 * decay * mult;
+            }
           }
-        }
-        const totalScale = 1.035 * (bhCurZoom + vidExtraZoom);
-        if (Math.abs(totalScale - 1.035) > 0.0005 || Math.abs(vidShakeX) > 0.05 || Math.abs(vidShakeY) > 0.05) {
-          cinemaVideo.style.transform = `translate3d(${vidShakeX.toFixed(1)}px, ${vidShakeY.toFixed(1)}px, 0) scale(${totalScale.toFixed(4)}) rotate(${vidRoll.toFixed(3)}deg)`;
-        } else if (cinemaVideo.style.transform !== 'translate3d(0px, 0px, 0px) scale(1.035)') {
-          cinemaVideo.style.transform = 'translate3d(0px, 0px, 0px) scale(1.035)';
+          if (bhTremorCur > 0.015) {
+            const amp = bhTremorCur <= 1.05 ? bhTremorCur * 1.35 : 1.35 + (bhTremorCur - 1.0) * 1.25;
+            vidShakeX += (Math.sin(nowSec * 22.0) * 0.55 + Math.sin(nowSec * 37.5) * 0.30 + Math.cos(nowSec * 53.0) * 0.15) * amp;
+            vidShakeY += (Math.cos(nowSec * 25.4) * 0.55 + Math.sin(nowSec * 41.2) * 0.30 + Math.sin(nowSec * 58.6) * 0.15) * amp;
+            if (bhTremorCur > 1.05) {
+              vidRoll = (Math.sin(nowSec * 16.5) * 0.65 + Math.cos(nowSec * 31.0) * 0.35) * 0.12 * (bhTremorCur - 1.0);
+            }
+          }
+          vidShakeY -= vh * 0.088 * mobAstroLift;
+          const totalScale = 1.035 * (bhCurZoom + vidExtraZoom) * (1 + mobAstroLift * 0.14);
+          if (Math.abs(totalScale - 1.035) > 0.0005 || Math.abs(vidShakeX) > 0.05 || Math.abs(vidShakeY) > 0.05) {
+            cinemaVideo.style.transform = `translate3d(${vidShakeX.toFixed(1)}px, ${vidShakeY.toFixed(1)}px, 0) scale(${totalScale.toFixed(4)}) rotate(${vidRoll.toFixed(3)}deg)`;
+          } else if (cinemaVideo.style.transform !== 'translate3d(0px, 0px, 0px) scale(1.035)') {
+            cinemaVideo.style.transform = 'translate3d(0px, 0px, 0px) scale(1.035)';
+          }
         }
       }
     } else if (vw > 768 && !horizonFinale.classList.contains('is-open')) {
@@ -2843,6 +2931,17 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       ensureFramesAroundP(smoothProgress);
     }
 
+    // Fast-scroll GPU fast-path: skips heavy WebGL cinemagraph & ambient dust while actively scrubbing -> silky 60fps scroll!
+    const nextScrolling =
+      !cinemaMode &&
+      !horizonFinale.classList.contains('is-open') &&
+      ((now - lastScrollActivityTs) < 210 || (now - lastWheelTs) < 230 || Math.abs(targetProgress - smoothProgress) > 0.0028);
+    if (nextScrolling !== isUserScrolling) {
+      isUserScrolling = nextScrolling;
+      document.body.classList.toggle('is-scrolling', isUserScrolling);
+      if (!isUserScrolling) resumeWebpPreloader();
+    }
+
     if (window.__cinemaPerf) {
       window.__cinemaPerf.cinemaMode = cinemaMode;
       window.__cinemaPerf.cinemaVideoSynced = cinemaVideoSynced;
@@ -2850,6 +2949,8 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       window.__cinemaPerf.videoCurrentTime = cinemaVideo ? Number((cinemaVideo.currentTime || 0).toFixed(2)) : 0;
       window.__cinemaPerf.smoothProgress = Number(smoothProgress.toFixed(4));
       window.__cinemaPerf.desyncRecoveries = cinemaDesyncRecoveries;
+      window.__cinemaPerf.liveNonAnchorFrames = liveNonAnchorCount;
+      window.__cinemaPerf.horizonReady = Boolean(horizonEngine);
     }
 
     if (!cinemaMode) {
@@ -2921,19 +3022,18 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     requestAnimationFrame(tick);
   }
 
-  // Pre-warm Three.js 3D Planet Finale STRICTLY during paused idle (NEVER while Кино 60fps is playing on Главная!)
+  // Pre-warm lightweight 3D Planet Finale STRICTLY during idle (on desktop after 4.5s; on mobile lazily near Sprout p>=0.88 so mid-route scrolling stays 0-stutter!)
   function scheduleHorizonPrewarm() {
     const runPrewarm = () => {
       if (horizonEngine || !horizonCanvas) return;
-      // CRITICAL: NEVER compile 8 WebGL shaders + paint 15 giant 2400x640 blur canvases while user is playing cinema or scrolling!
-      const scrollingNow = (performance.now() - lastWheelTs) < 500;
+      if (vw <= 768) return; // Mobile initializes cleanly & instantaneously (<25ms, 397KB 1K textures) at p>=0.91 or on Menu click!
+      const scrollingNow = isUserScrolling || (performance.now() - lastWheelTs) < 600;
       if (cinemaMode || scrollingNow) {
         setTimeout(scheduleHorizonPrewarm, 2600);
         return;
       }
       initHorizon3D();
       if (horizonEngine && horizonEngine.render) {
-        // Render 1 single hidden warmup frame so all 8 GLSL shaders & 4K/8K textures are already compiled in VRAM!
         horizonEngine.render(0.016, 0, 0, 0);
         if (window.__cinemaPerf) window.__cinemaPerf.horizonPrewarmed = true;
       }

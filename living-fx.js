@@ -1672,14 +1672,15 @@ export function initLivingFX({ fxCanvas, heroFxCanvas, heroLivingWord, getState 
     updateCursorPhysics(safeDt, performance.now());
     updateAliveCards(safeDt, safeNowSec);
 
-    // Render #fxCanvas: during hands-free Кино 60fps skip ambient dust redraws so we upload ZERO full-screen 2D textures over 1080p video!
+    // Render #fxCanvas: skip ambient dust redraws during Кино 60fps, mobile portrait, 3D Horizon, or active scrolling -> ZERO 60Hz 2D upload overhead!
     if (fxCtx && resolvedFxCanvas) {
       if (resolvedFxCanvas.width === 300 && resolvedFxCanvas.height === 150 && vw > 400) {
         resolvedFxCanvas.width = vw;
         resolvedFxCanvas.height = vh;
       }
       const activeBursts = hasAnyActiveSparkOrWave();
-      if (cinemaMode && !activeBursts) {
+      const skipAmbient = cinemaMode || isHorizonOpen || vw <= 768 || document.body.classList.contains('is-scrolling');
+      if (skipAmbient && !activeBursts) {
         if (fxCanvasDirty) {
           fxCtx.setTransform(1, 0, 0, 1, 0, 0);
           fxCtx.clearRect(0, 0, resolvedFxCanvas.width, resolvedFxCanvas.height);
@@ -1691,7 +1692,7 @@ export function initLivingFX({ fxCanvas, heroFxCanvas, heroLivingWord, getState 
         fxCtx.setTransform(sx, 0, 0, sy, 0, 0);
         fxCtx.clearRect(0, 0, vw, vh);
 
-        if (!cinemaMode) {
+        if (!skipAmbient) {
           renderLivingAtmosphere(
             fxCtx,
             smoothProgress,
