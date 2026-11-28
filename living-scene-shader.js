@@ -43,6 +43,7 @@ uniform sampler2D uTex0;
 uniform sampler2D uTex1;
 uniform float uBlend;
 uniform vec2 uCoverScale;   // (cw / dw, ch / dh) for exact object-fit: cover mapping
+uniform vec2 uCoverOffset;  // (dxOff / dw, dyOff / dh) for pixel-exact portrait Astronaut lift parity
 uniform float uImgAspect;   // source image aspect (e.g. 1280/720 = 1.7778)
 uniform float uTime;
 uniform float uMode;        // 0.0 .. 9.0 active living scene mode
@@ -217,8 +218,8 @@ vec3 advectRadialOutward(vec2 uv, vec2 center, float zoomSpan, float cycleSec, f
 }
 
 void main() {
-  // Exact object-fit: cover mapping from canvas screen UV to 16:9 source frame UV
-  vec2 uv = (vScreenUV - 0.5) * uCoverScale + 0.5;
+  // Exact object-fit: cover + portrait lift mapping from canvas screen UV to 16:9 source frame UV
+  vec2 uv = (vScreenUV - 0.5) * uCoverScale + 0.5 + uCoverOffset;
 
   if (uStrength <= 0.005) {
     gl_FragColor = vec4(sampleFrame(uv), 1.0);
@@ -971,6 +972,7 @@ export function createLivingSceneRenderer() {
   const uTex1 = gl.getUniformLocation(prog, 'uTex1');
   const uBlend = gl.getUniformLocation(prog, 'uBlend');
   const uCoverScale = gl.getUniformLocation(prog, 'uCoverScale');
+  const uCoverOffset = gl.getUniformLocation(prog, 'uCoverOffset');
   const uImgAspect = gl.getUniformLocation(prog, 'uImgAspect');
   const uTime = gl.getUniformLocation(prog, 'uTime');
   const uMode = gl.getUniformLocation(prog, 'uMode');
@@ -982,18 +984,46 @@ export function createLivingSceneRenderer() {
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
 
   let lastImg0 = null;
+  let lastSourceKey0 = null;
   let lastImg1 = null;
   let lastW = 0;
   let lastH = 0;
+  let contextLost = false;
+
+  canvas.addEventListener('webglcontextlost', (e) => {
+    e.preventDefault();
+    contextLost = true;
+    lastImg0 = null;
+    lastSourceKey0 = null;
+    lastImg1 = null;
+  }, false);
+  canvas.addEventListener('webglcontextrestored', () => {
+    contextLost = false;
+    lastImg0 = null;
+    lastSourceKey0 = null;
+    lastImg1 = null;
+  }, false);
+
+  function getSourceDims(src) {
+    if (!src) return null;
+    const w = src.videoWidth || src.naturalWidth || src.width || 0;
+    const h = src.videoHeight || src.naturalHeight || src.height || 0;
+    if (w < 2 || h < 2) return null;
+    if ('readyState' in src && src.readyState < 2) return null;
+    return { w, h };
+  }
 
   return {
     canvas,
     resolveScene: resolveLivingScene,
     isActive(p) {
-      return resolveLivingScene(p).strength > 0.005;
+      return !contextLost && resolveLivingScene(p).strength > 0.005;
     },
-    render(img0, img1, blend, cw, ch, zoom, nowSec, p) {
-      if (!img0 || !img0.naturalWidth || cw < 1 || ch < 1) return false;
+    render(img0, img1, blend, cw, ch, zoom, nowSec, p, liftYFrac = 0, sourceKey0 = null) {
+      if (contextLost || cw < 1 || ch < 1) return false;
+      const d0 = getSourceDims(img0);
+      if (!d0) return false;
+
       if (lastW !== cw || lastH !== ch) {
         canvas.width = cw;
         canvas.height = ch;
@@ -1002,31 +1032,46 @@ export function createLivingSceneRenderer() {
         lastH = ch;
       }
 
-      if (img0 !== lastImg0) {
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, tex0);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img0);
-        lastImg0 = img0;
+      const needUpload0 = sourceKey0 != null ? (sourceKey0 !== lastSourceKey0) : (img0 !== lastImg0 || lastSourceKey0 !== null);
+      if (needUpload0) {
+        try {
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, tex0);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img0);
+          lastImg0 = img0;
+          lastSourceKey0 = sourceKey0;
+        } catch (_) {
+          return false;
+        }
       }
-      const useSecond = img1 && img1 !== img0 && img1.naturalWidth && blend > 0.002;
+      const d1 = getSourceDims(img1);
+      const useSecond = Boolean(d1 && img1 !== img0 && blend > 0.002);
       if (useSecond && img1 !== lastImg1) {
-        gl.activeTexture(gl.TEXTURE1);
-        gl.bindTexture(gl.TEXTURE_2D, tex1);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img1);
-        lastImg1 = img1;
+        try {
+          gl.activeTexture(gl.TEXTURE1);
+          gl.bindTexture(gl.TEXTURE_2D, tex1);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img1);
+          lastImg1 = img1;
+        } catch (_) {
+          return false;
+        }
       }
 
-      const iw = img0.naturalWidth;
-      const ih = img0.naturalHeight;
+      const iw = d0.w;
+      const ih = d0.h;
       const z = Number.isFinite(zoom) && zoom > 0 ? zoom : 1.0;
       const scale = Math.max(cw / iw, ch / ih) * z;
       const dw = iw * scale;
       const dh = ih * scale;
+      const covX = cw / dw;
+      const covY = ch / dh;
+      const offY = (Number.isFinite(liftYFrac) ? liftYFrac : 0) * covY;
 
       const scene = resolveLivingScene(p);
 
       gl.uniform1f(uBlend, useSecond ? blend : 0.0);
-      gl.uniform2f(uCoverScale, cw / dw, ch / dh);
+      gl.uniform2f(uCoverScale, covX, covY);
+      gl.uniform2f(uCoverOffset, 0.0, offY);
       gl.uniform1f(uImgAspect, iw / ih);
       gl.uniform1f(uTime, Number.isFinite(nowSec) ? nowSec : 0.0);
       gl.uniform1f(uMode, scene.mode >= 0 ? scene.mode : 0.0);

@@ -11,7 +11,7 @@
 
 import { createCosmicHorizon } from './cosmic-horizon.js?v=102';
 import { initLivingFX } from './living-fx.js?v=103b';
-import { createLivingSceneRenderer } from './living-scene-shader.js?v=71';
+import { createLivingSceneRenderer } from './living-scene-shader.js?v=105';
 import { createSpaceSoundEngine } from './sound-engine.js?v=99';
 
 (() => {
@@ -121,6 +121,11 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       ? cinemaVideo.duration
       : cinemaDurationSec;
   }
+  function getRevCinemaDur() {
+    return (cinemaVideoRev && Number.isFinite(cinemaVideoRev.duration) && cinemaVideoRev.duration > 5)
+      ? cinemaVideoRev.duration
+      : getActiveCinemaDur();
+  }
   function pToVideoTime(p) {
     const dur = getActiveCinemaDur();
     return Math.max(0, Math.min(dur - 0.12, pToCinemaFrac(p) * dur));
@@ -135,6 +140,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   const videoCanvas = document.getElementById('videoCanvas');
   const ctx = videoCanvas.getContext('2d', { alpha: false });
   const cinemaVideo = document.getElementById('cinemaVideo');
+  const cinemaVideoRev = document.getElementById('cinemaVideoRev');
   const spaceSound = createSpaceSoundEngine();
   const fxCanvas = document.getElementById('fxCanvas');
   const heroFxCanvas = document.getElementById('heroFxCanvas');
@@ -404,6 +410,8 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   let cinemaReseekAttempts = 0;
   let cinemaDesyncRecoveries = 0;
   let lastEnsureFrameIdx = -999;
+  let mobIdleVideoEl = null;
+  let mobIdleVideoKey = null;
 
   // Bounded LRU Evictor: prevents 6.6 GB bitmap memory leak -> ZERO iOS Safari OOM tab reloads & ZERO scroll GC stutters!
   function evictDistantFrames(centerIdx) {
@@ -585,11 +593,25 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     return false;
   }
 
-  // Unified 10-Mode GPU WebGL Dual-Phase Flow-Map Cinemagraph Engine (Desktop ONLY: keeps mobile to 1 WebGL context & 0 texImage2D scroll hitches!)
-  const livingRenderer = (typeof window !== 'undefined' && window.innerWidth <= 768) ? null : createLivingSceneRenderer();
+  // Unified 10-Mode GPU WebGL Dual-Phase Flow-Map Cinemagraph Engine
+  // Runs on BOTH Desktop and Mobile STRICTLY while standing still (0 draw calls during scroll -> 60fps scroll + living Sun/Black Hole on stop!)
+  const livingRenderer = createLivingSceneRenderer();
 
   function drawLivingSceneFlow(targetCtx, p, cw, ch, zoom, nowSec) {
     if (!livingRenderer || !livingRenderer.isActive(p)) return drawBlendedWebp(targetCtx, p, cw, ch, zoom);
+    const astroLift = getMobAstronautLift(p);
+    const effZoom = zoom * (1 + astroLift * 0.14);
+    const liftYFrac = 0.088 * astroLift;
+
+    // Zero-network exact-pixel handoff on mobile: feed the paused <video> directly into WebGL tex0 ONCE per stop!
+    if (vw <= 768 && !bhShotActive && mobIdleVideoEl && mobIdleVideoKey && mobIdleVideoEl.readyState >= 2 && mobIdleVideoEl.videoWidth > 0) {
+      if (livingRenderer.render(mobIdleVideoEl, null, 0, cw, ch, effZoom, nowSec, p, liftYFrac, mobIdleVideoKey)) {
+        targetCtx.globalAlpha = 1;
+        targetCtx.drawImage(livingRenderer.canvas, 0, 0, cw, ch);
+        return true;
+      }
+    }
+
     const fPos = Math.max(0, Math.min(maxFramesReady - 1, p * (maxFramesReady - 1)));
     const i0 = Math.floor(fPos);
     const i1 = Math.min(maxFramesReady - 1, i0 + 1);
@@ -598,7 +620,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     if (!img0) return false;
     const img1 = (frac > 0.008 && i1 !== i0) ? findNearestLoaded(i1) : img0;
     const smoothA = frac * frac * (3 - 2 * frac);
-    if (livingRenderer.render(img0, img1, smoothA, cw, ch, zoom, nowSec, p)) {
+    if (livingRenderer.render(img0, img1, smoothA, cw, ch, effZoom, nowSec, p, liftYFrac, null)) {
       targetCtx.globalAlpha = 1;
       targetCtx.drawImage(livingRenderer.canvas, 0, 0, cw, ch);
       return true;
@@ -716,8 +738,8 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
 
     const fxActive = bhFxElapsed < bhFxDur && bhFxType !== 'none';
     const hasOngoingBhFx = bhTremorCur > 0.015 || bhEdgeBreakCur > 0.015;
-    // Skip heavy WebGL flow shader during rapid scroll OR mobile Astronaut pan (keeps scrolling butter-smooth 60fps & Astronaut framed cleanly!)
-    const inLivingScene = !cinemaMode && !isUserScrolling && getMobAstronautLift(p) < 0.02 && Boolean(livingRenderer && livingRenderer.isActive(p));
+    // Skip heavy WebGL flow shader ONLY while actively scrubbing (Sun, Black Hole Panorama & Astronaut all live & breathe on stop!)
+    const inLivingScene = !cinemaMode && !isUserScrolling && Boolean(livingRenderer && livingRenderer.isActive(p));
     const needDynamic = fxActive || hasOngoingBhFx || inLivingScene || cinemaMode;
 
     const quantP = Math.round(p * 32000);
@@ -1230,76 +1252,193 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     lastScrollActivityTs = t;
   };
 
-  // Mobile Hardware-Video Velocity Touch-Scrub State (v104: silky 60fps VideoToolbox playbackRate 0.7x..4.0x on swipe!)
+  // Mobile Direct-Scroll Bidirectional Hardware-Video Engine (v105):
+  // - Forward swipe -> hardware 720p 30fps 0-B-frame cinemaVideo (playbackRate 0.5x..8.0x)
+  // - Reverse swipe -> hardware 720p 30fps 0-B-frame cinemaVideoRev (playbackRate 0.5x..8.0x, ZERO lag!)
+  // - Direct responsive speed (sharp spike on hard scroll, crisp 0.25..0.50s braking on release, <80ms stop when holding finger still!)
+  // - Seamless 110ms Living Idle Cinemagraph handoff (uploads exact paused <video> frame ONCE into WebGL -> Sun/Black Hole come alive!)
   let mobTouchMode = null;          // null | 'pending' | 'vertical' | 'ignored'
   let mobTouchStartX = 0;
   let mobTouchStartY = 0;
   let mobTouchLastY = 0;
   let mobTouchLastTs = 0;
-  let mobTouchVelPx = 0;            // positive = swiping finger UP (scrolling forward!)
-  let mobTargetTime = 0;            // authoritative target video timestamp (sec) on mobile touch scrub
+  let mobTouchDragDist = 0;
+  let mobFingerPxVel = 0;           // fast EMA thumb speed (px/s, + = forward / finger UP)
+  let mobScrollVel = 0;             // signed video speed (sec/sec, + forward, - reverse)
   let mobScrubState = 'idle';       // 'idle' | 'forward' | 'reverse'
-  let mobVideoHoldingFrame = false; // keeps crisp paused 1080p <video> frame visible after forward glide -> ZERO WebP flash!
-  let mobVideoScrubSynced = false;
-  let mobScrubLockPrevT = -1;
-  let mobScrubLastSeekTs = 0;
-  let mobScrubSeekIssuedTs = 0;
-  let mobScrubReseekAttempts = 0;
-  let mobScrubStallSec = 0;
-  let mobScrubLastVidT = -1;
-  let mobSmoothRate = 1.0;
+  let mobActiveVideoDir = null;     // null | 'forward' | 'reverse'
+  let mobVideoHoldingFrame = false; // keeps crisp paused <video> visible during 110ms settle or in non-living gaps
+  let mobVideoSynced = false;
+  let mobLockPrevT = -1;
+  let mobLastSeekTs = 0;
+  let mobSeekIssuedTs = 0;
+  let mobReseekAttempts = 0;
+  let mobStallSec = 0;
+  let mobLastVidT = -1;
   let mobAppliedRate = 1.0;
+  let mobResumeGraceUntil = 0;
+  let mobRevUnlocked = false;
+  let mobIdleSinceTs = 0;
+  let mobIdleHandoffDone = false;
+
+  function pxVelToVideoRate(absPxPerSec) {
+    if (absPxPerSec < 22) return 0;
+    // Direct responsive scroll feel: slow drag ~0.75..1.8x, normal scroll ~2.2..4.4x, hard flick spikes crisply to 8.0x!
+    const linear = absPxPerSec * 0.0046;
+    const boost = Math.pow(Math.max(0, absPxPerSec - 400) / 1080, 1.35) * 3.5;
+    return Math.max(0.55, Math.min(8.0, 0.34 + linear + boost));
+  }
+
+  function getMobVideoForDir(dir) {
+    return dir === 'reverse' ? cinemaVideoRev : cinemaVideo;
+  }
+
+  function clearMobVideoBodyClasses() {
+    document.body.classList.remove(
+      'is-video-scrub',
+      'is-video-scrub-priming',
+      'is-video-scrub-rev',
+      'is-video-scrub-rev-priming'
+    );
+  }
 
   function exitMobVideoHold() {
     mobVideoHoldingFrame = false;
-    mobVideoScrubSynced = false;
-    mobScrubLockPrevT = -1;
-    mobScrubStallSec = 0;
-    mobScrubLastVidT = -1;
-    document.body.classList.remove('is-video-scrub', 'is-video-scrub-priming');
+    mobVideoSynced = false;
+    mobActiveVideoDir = null;
+    mobLockPrevT = -1;
+    mobStallSec = 0;
+    mobLastVidT = -1;
+    mobIdleVideoEl = null;
+    mobIdleVideoKey = null;
+    mobIdleHandoffDone = false;
+    clearMobVideoBodyClasses();
     if (cinemaVideo && !cinemaMode) {
       try { cinemaVideo.pause(); } catch (_) {}
       try { cinemaVideo.playbackRate = 1.0; } catch (_) {}
-      mobAppliedRate = 1.0;
     }
+    if (cinemaVideoRev) {
+      try { cinemaVideoRev.pause(); } catch (_) {}
+      try { cinemaVideoRev.playbackRate = 1.0; } catch (_) {}
+    }
+    mobAppliedRate = 1.0;
   }
 
   function resetMobTouchScrub(p = smoothProgress) {
     mobScrubState = 'idle';
     mobTouchMode = null;
-    mobTouchVelPx = 0;
-    mobSmoothRate = 1.0;
+    mobFingerPxVel = 0;
+    mobScrollVel = 0;
     exitMobVideoHold();
-    mobTargetTime = pToVideoTime(p);
+    cinemaVirtualTime = pToVideoTime(p);
   }
 
-  let mobTouchDragDist = 0;
-  let mobResumeGraceUntil = 0;
+  function activateMobVideoDir(dir) {
+    if (cinemaMode || vw > 768) return;
+    const now = performance.now();
+    const vid = getMobVideoForDir(dir);
+    const otherVid = getMobVideoForDir(dir === 'reverse' ? 'forward' : 'reverse');
+    const isRev = dir === 'reverse';
+    const switchingDir = mobActiveVideoDir !== dir;
 
-  function primeMobHardwareVideoForward() {
-    if (!cinemaVideo || cinemaMode) return;
-    document.body.classList.add('is-video-scrub-priming');
-    cinemaVideo.muted = true;
-    cinemaVideo.playsInline = true;
-    mobResumeGraceUntil = performance.now() + 260;
+    mobIdleVideoEl = null;
+    mobIdleVideoKey = null;
+    mobIdleHandoffDone = false;
+    mobVideoHoldingFrame = false;
+
+    if (switchingDir) {
+      // Switching direction (or waking from living idle): cleanly pause opposite video & reset lock-in state
+      if (otherVid && !otherVid.paused) {
+        try { otherVid.pause(); otherVid.playbackRate = 1.0; } catch (_) {}
+      }
+      document.body.classList.remove(
+        isRev ? 'is-video-scrub' : 'is-video-scrub-rev',
+        isRev ? 'is-video-scrub-priming' : 'is-video-scrub-rev-priming'
+      );
+      mobActiveVideoDir = dir;
+      mobVideoSynced = false;
+      mobLockPrevT = -1;
+      mobReseekAttempts = 0;
+      mobStallSec = 0;
+      mobLastVidT = -1;
+      mobAppliedRate = 1.0;
+    }
+
+    mobScrubState = dir;
+    if (!vid || !vid.src) return;
+
+    document.body.classList.add(isRev ? 'is-video-scrub-rev-priming' : 'is-video-scrub-priming');
+    vid.muted = true;
+    vid.playsInline = true;
+    mobResumeGraceUntil = now + 260;
+
     const dur = getActiveCinemaDur();
-    const curT = Math.max(0, Math.min(dur - 0.18, cinemaVirtualTime));
-    // Synchronous .play() inside touch gesture blesses iOS Safari hardware decoder!
-    if (cinemaVideo.paused) {
+    const rDur = getRevCinemaDur();
+    const targetVidT = isRev
+      ? Math.max(0, Math.min(rDur - 0.14, rDur - cinemaVirtualTime))
+      : Math.max(0, Math.min(dur - 0.14, cinemaVirtualTime));
+
+    // Synchronously bless iOS Safari hardware VideoToolbox decoder inside touch gesture!
+    if (vid.paused) {
       try {
-        const pr = cinemaVideo.play();
+        const pr = vid.play();
         if (pr && typeof pr.catch === 'function') pr.catch(() => {});
+        if (isRev) mobRevUnlocked = true;
       } catch (_) {}
     }
-    if (cinemaVideo.readyState >= 1 && !cinemaVideo.seeking) {
-      const err = Math.abs(cinemaVideo.currentTime - curT);
-      if (err > 0.35 && (performance.now() - mobScrubLastSeekTs) > 350) {
-        mobScrubLastSeekTs = performance.now();
-        mobScrubSeekIssuedTs = mobScrubLastSeekTs;
-        try { cinemaVideo.currentTime = Math.min(dur - 0.18, curT + 0.18); } catch (_) {}
+
+    if (vid.readyState >= 1 && !vid.seeking) {
+      const err = Math.abs(vid.currentTime - targetVidT);
+      if (err > 0.32 && (now - mobLastSeekTs) > 260) {
+        mobLastSeekTs = now;
+        mobSeekIssuedTs = now;
+        mobLockPrevT = -1;
+        const maxT = (isRev ? rDur : dur) - 0.14;
+        try { vid.currentTime = Math.max(0, Math.min(maxT, targetVidT + 0.10)); } catch (_) {}
       }
-    } else if (cinemaVideo.readyState === 0) {
-      try { cinemaVideo.load(); } catch (_) {}
+    } else if (vid.readyState === 0) {
+      try { vid.load(); } catch (_) {}
+    }
+  }
+
+  function stopMobScrubClean(now) {
+    const prevDir = mobActiveVideoDir;
+    const vid = getMobVideoForDir(prevDir);
+    if (vid) {
+      try { vid.pause(); vid.playbackRate = 1.0; } catch (_) {}
+    }
+    mobAppliedRate = 1.0;
+    mobScrollVel = 0;
+    mobFingerPxVel = 0;
+    mobScrubState = 'idle';
+    mobIdleSinceTs = now;
+    mobIdleHandoffDone = false;
+
+    const dur = getActiveCinemaDur();
+    smoothProgress = videoTimeToP(cinemaVirtualTime);
+    targetProgress = smoothProgress;
+    virtualScrollY = pToCinemaFrac(smoothProgress) * getMaxScroll();
+    currentScrollY = virtualScrollY;
+    setNativeScroll(virtualScrollY, 380);
+
+    if (cinemaVirtualTime >= dur - 0.30 || smoothProgress >= 0.985) {
+      exitMobVideoHold();
+      jumpToProgress(1.0, true);
+      return;
+    }
+
+    if (mobVideoSynced && prevDir) {
+      // Hold crisp paused <video> frame for 110ms settle (rapid chain-swipes stay 100% on hardware <video>!),
+      // then hand off exact paused frame ONCE to WebGL Living Shader so Sun/Black Hole come alive seamlessly!
+      mobVideoHoldingFrame = true;
+      document.body.classList.remove('is-video-scrub-priming', 'is-video-scrub-rev-priming');
+      document.body.classList.add(prevDir === 'reverse' ? 'is-video-scrub-rev' : 'is-video-scrub');
+      // Pre-seek ONLY the opposite hidden video so next swipe in EITHER direction starts in <30ms!
+      scheduleHiddenVideoPreSeek(smoothProgress, prevDir);
+    } else {
+      exitMobVideoHold();
+      ensureFramesAroundP(smoothProgress);
+      scheduleHiddenVideoPreSeek(smoothProgress, null);
     }
   }
 
@@ -1315,7 +1454,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       targetProgress = cinemaFracToP(Math.max(0, Math.min(1, nativeY / getMaxScroll())));
       if (vw <= 768) {
         exitMobVideoHold();
-        mobTargetTime = pToVideoTime(targetProgress);
+        cinemaVirtualTime = pToVideoTime(targetProgress);
       }
     }
   }, { passive: true });
@@ -1338,7 +1477,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     mobTouchStartY = touch.clientY;
     mobTouchLastY = touch.clientY;
     mobTouchLastTs = performance.now();
-    mobTouchVelPx = 0;
+    mobFingerPxVel = 0;
     mobTouchDragDist = 0;
     mobTouchMode = 'pending';
   }, { passive: true });
@@ -1354,7 +1493,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     mobTouchDragDist = Math.max(mobTouchDragDist, Math.hypot(totalDx, totalDy));
 
     if (mobTouchMode === 'pending') {
-      if (mobTouchDragDist < 8) return;
+      if (mobTouchDragDist < 6) return;
       const inHoriz = e.target && e.target.closest && e.target.closest(MOB_HORIZ_STRIP_SEL);
       if (inHoriz && Math.abs(totalDx) >= Math.abs(totalDy) * 0.88) {
         mobTouchMode = 'ignored';
@@ -1366,13 +1505,8 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       }
       mobTouchMode = 'vertical';
       if (cinemaMode) setCinemaMode(false);
-      // Anchor target ONLY when idle (if already gliding forward, preserve & stack repeated swipes for thruster acceleration!)
       if (mobScrubState === 'idle') {
         cinemaVirtualTime = pToVideoTime(smoothProgress);
-        mobTargetTime = cinemaVirtualTime;
-      } else if ((totalDy > 0 && mobScrubState === 'forward') || (totalDy < 0 && mobScrubState === 'reverse')) {
-        // Opposite direction swipe -> immediately brake momentum cleanly!
-        mobTargetTime = cinemaVirtualTime;
       }
     }
 
@@ -1384,62 +1518,81 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       mobTouchLastY = touch.clientY;
       mobTouchLastTs = now;
 
-      // Positive scrollDelta = finger moving UP on screen = scrolling FORWARD down the cosmic journey!
+      // Positive scrollDeltaPx = finger sliding UP on screen = scrolling FORWARD down the cosmic route!
       const scrollDeltaPx = -dy;
-      const instVel = Math.max(-2200, Math.min(2200, (scrollDeltaPx / dtMs) * 1000));
-      mobTouchVelPx = mobTouchVelPx * 0.55 + instVel * 0.45;
+      if (Math.abs(scrollDeltaPx) < 0.4) return;
+
+      const instPxVel = Math.max(-2800, Math.min(2800, (scrollDeltaPx / dtMs) * 1000));
+      // Instant direction flip without fighting previous momentum; responsive fast EMA!
+      if (mobFingerPxVel !== 0 && Math.sign(instPxVel) !== Math.sign(mobFingerPxVel)) {
+        mobFingerPxVel = instPxVel;
+      } else {
+        mobFingerPxVel = mobFingerPxVel * 0.28 + instPxVel * 0.72;
+      }
+
+      const desiredSpeed = pxVelToVideoRate(Math.abs(mobFingerPxVel));
+      const desiredSigned = Math.sign(mobFingerPxVel) * desiredSpeed;
+
+      // Snappy direct scroll coupling: reacts in 1-2 frames!
+      if (mobScrollVel !== 0 && Math.sign(desiredSigned) !== Math.sign(mobScrollVel)) {
+        mobScrollVel = desiredSigned;
+      } else {
+        mobScrollVel += (desiredSigned - mobScrollVel) * 0.78;
+      }
 
       const dur = getActiveCinemaDur();
-      // Heavy controlled cinema weight: 300px swipe = ~6.6s (~0.5 scene) -> NEVER flies half the movie!
-      const SEC_PER_PX = 0.022;
-      const deltaSec = scrollDeltaPx * SEC_PER_PX;
-      const maxForward = Math.min(dur, cinemaVirtualTime + 18.0);
-      const maxReverse = Math.max(0, cinemaVirtualTime - 10.0);
-      mobTargetTime = Math.max(maxReverse, Math.min(maxForward, mobTargetTime + deltaSec));
-
-      if (mobTargetTime > cinemaVirtualTime + 0.04) {
-        if (mobScrubState !== 'forward') {
-          mobScrubState = 'forward';
-          mobScrubReseekAttempts = 0;
-          mobScrubStallSec = 0;
-          mobScrubLockPrevT = -1;
-        }
-        primeMobHardwareVideoForward();
-      } else if (mobTargetTime < cinemaVirtualTime - 0.04) {
-        if (mobScrubState !== 'reverse') {
-          mobScrubState = 'reverse';
-          exitMobVideoHold();
-        }
+      if (mobScrollVel > 0.36 && cinemaVirtualTime < dur - 0.16) {
+        activateMobVideoDir('forward');
+      } else if (mobScrollVel < -0.36 && cinemaVirtualTime > 0.05) {
+        activateMobVideoDir('reverse');
       }
     }
   }, { passive: false });
 
   const finishMobTouch = (e) => {
     if (vw > 768) return;
-    if (mobTouchMode === 'pending' && mobTouchDragDist < 8 && mobScrubState !== 'idle') {
-      // Clean stationary tap on background while coasting -> smoothly brake right where you tapped!
+    const now = performance.now();
+
+    // Unlock reverse hardware <video> once on iOS Safari inside guaranteed touchend UserGestureToken!
+    if (!mobRevUnlocked && cinemaVideoRev && cinemaVideoRev.src && mobScrubState !== 'reverse') {
+      mobRevUnlocked = true;
+      try {
+        const pr = cinemaVideoRev.play();
+        if (pr && typeof pr.then === 'function') {
+          pr.then(() => {
+            if (mobScrubState !== 'reverse') {
+              try { cinemaVideoRev.pause(); } catch (_) {}
+              const rDur = getRevCinemaDur();
+              const targetRev = Math.max(0, Math.min(rDur - 0.14, rDur - cinemaVirtualTime));
+              try { cinemaVideoRev.currentTime = targetRev; } catch (_) {}
+            }
+          }).catch(() => { mobRevUnlocked = false; });
+        }
+      } catch (_) { mobRevUnlocked = false; }
+    }
+
+    if (mobTouchMode === 'pending' && mobTouchDragDist < 6 && mobScrubState !== 'idle') {
+      // Stationary tap on background while braking -> instant stop right where you tapped!
       const tgt = e && e.target;
       if (!(tgt && tgt.closest && tgt.closest('button, a'))) {
-        mobTargetTime = cinemaVirtualTime;
+        stopMobScrubClean(now);
       }
     } else if (mobTouchMode === 'vertical') {
-      const now = performance.now();
-      const dur = getActiveCinemaDur();
-      // Add controlled release inertia ONLY if finger was still moving when lifted (capped so 1 strong flick ≈ 1 scene max!)
-      const recentMove = (now - mobTouchLastTs) < 95;
-      if (recentMove && Math.abs(mobTouchVelPx) > 140) {
-        const clampedVel = Math.max(-1600, Math.min(1600, mobTouchVelPx));
-        const extraSec = clampedVel * 0.0048;
-        const maxForward = Math.min(dur, cinemaVirtualTime + 18.0);
-        const maxReverse = Math.max(0, cinemaVirtualTime - 10.0);
-        mobTargetTime = Math.max(maxReverse, Math.min(maxForward, mobTargetTime + extraSec));
-      }
-      if (mobTargetTime > cinemaVirtualTime + 0.05) {
-        mobScrubState = 'forward';
-        primeMobHardwareVideoForward();
-      } else if (mobTargetTime < cinemaVirtualTime - 0.05) {
-        mobScrubState = 'reverse';
-        exitMobVideoHold();
+      const idleBeforeLiftMs = now - mobTouchLastTs;
+      if (idleBeforeLiftMs > 72 || Math.abs(mobScrollVel) <= 0.42) {
+        // Finger stopped before lifting -> ZERO extra roll, stop dead right here!
+        stopMobScrubClean(now);
+      } else {
+        // Clamp flick release velocity cleanly so braking settles crisply in 0.25..0.50s
+        mobScrollVel = Math.max(-7.8, Math.min(7.8, mobScrollVel));
+        const dur = getActiveCinemaDur();
+        if (mobScrollVel > 0.36 && cinemaVirtualTime < dur - 0.16) {
+          activateMobVideoDir('forward');
+        } else if (mobScrollVel < -0.36 && cinemaVirtualTime > 0.05) {
+          activateMobVideoDir('reverse');
+        } else {
+          stopMobScrubClean(now);
+        }
       }
     }
     mobTouchMode = null;
@@ -1522,18 +1675,27 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
   let cinemaSyncToken = 0;
   let cinemaPreSeekTimer = null;
 
-  // Silently pre-seek the hidden paused <video> to the current chapter while user rests on any scene
-  // so clicking "Кино 60fps" or "Старт" from Asteroid / Mars / Sun / Price locks on almost instantaneously!
-  function scheduleHiddenVideoPreSeek(p) {
-    if (cinemaMode || !cinemaVideo || cinemaVideo.readyState < 1) return;
+  // Silently pre-seek hidden paused <video> stream(s) to current chapter while user rests on any scene
+  // so swiping forward/backward OR clicking "Кино 60fps" locks on in <30ms!
+  function scheduleHiddenVideoPreSeek(p, skipDir = null) {
+    if (cinemaMode) return;
     clearTimeout(cinemaPreSeekTimer);
     cinemaPreSeekTimer = setTimeout(() => {
-      if (cinemaMode || !cinemaVideo || cinemaVideo.readyState < 1 || cinemaVideo.seeking) return;
-      const targetT = Math.max(0, Math.min(getActiveCinemaDur() - 0.15, pToVideoTime(p)));
-      if (Math.abs(cinemaVideo.currentTime - targetT) > 0.25) {
-        try { cinemaVideo.currentTime = targetT; } catch (_) {}
+      if (cinemaMode || mobScrubState !== 'idle') return;
+      const targetT = Math.max(0, Math.min(getActiveCinemaDur() - 0.14, pToVideoTime(p)));
+      if (skipDir !== 'forward' && cinemaVideo && cinemaVideo.readyState >= 1 && !cinemaVideo.seeking && cinemaVideo.paused) {
+        if (Math.abs(cinemaVideo.currentTime - targetT) > 0.25) {
+          try { cinemaVideo.currentTime = targetT; } catch (_) {}
+        }
       }
-    }, 220);
+      if (vw <= 768 && skipDir !== 'reverse' && cinemaVideoRev && cinemaVideoRev.readyState >= 1 && !cinemaVideoRev.seeking && cinemaVideoRev.paused) {
+        const rDur = getRevCinemaDur();
+        const targetRevT = Math.max(0, Math.min(rDur - 0.14, rDur - targetT));
+        if (Math.abs(cinemaVideoRev.currentTime - targetRevT) > 0.25) {
+          try { cinemaVideoRev.currentTime = targetRevT; } catch (_) {}
+        }
+      }
+    }, 180);
   }
 
   function setCinemaMode(on, forFinale = false) {
@@ -1558,12 +1720,21 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       if (lbl) lbl.textContent = cinemaMode ? 'Пауза 60fps' : 'Кино 60fps';
     }
     if (cinemaMode) {
-      // Clear any mobile touch-scrub hold cleanly before taking full 1.0x Cinema ownership
+      // Clear any mobile bidirectional touch-scrub hold cleanly before taking full 1.0x Cinema ownership
       mobScrubState = 'idle';
       mobTouchMode = null;
+      mobScrollVel = 0;
+      mobFingerPxVel = 0;
       mobVideoHoldingFrame = false;
-      mobVideoScrubSynced = false;
-      document.body.classList.remove('is-video-scrub', 'is-video-scrub-priming');
+      mobVideoSynced = false;
+      mobActiveVideoDir = null;
+      mobIdleVideoEl = null;
+      mobIdleVideoKey = null;
+      mobIdleHandoffDone = false;
+      clearMobVideoBodyClasses();
+      if (cinemaVideoRev) {
+        try { cinemaVideoRev.pause(); cinemaVideoRev.playbackRate = 1.0; } catch (_) {}
+      }
       // ALWAYS start with videoCanvas visibly driving the exact current frame until <video> proves lock-in!
       cinemaVideoSynced = false;
       document.body.classList.remove('is-cinema-ready');
@@ -1622,7 +1793,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       cinemaVideoSynced = false;
       document.body.classList.remove('is-cinema-ready');
       try { cinemaVideo.pause(); } catch (_) {}
-      cinemaVideo.style.transform = 'translate3d(0, 0, 0) scale(1.035)';
+      cinemaVideo.style.transform = vw <= 768 ? 'translate3d(0, 0, 0) scale(1)' : 'translate3d(0, 0, 0) scale(1.035)';
       bhCanvasOverlayOnCinema = false;
       cinemaPendingSeek = -1;
       videoCanvas.classList.remove('is-glitching');
@@ -3203,11 +3374,13 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
             }
           }
           vidShakeY -= vh * 0.088 * mobAstroLift;
-          const totalScale = 1.035 * (bhCurZoom + vidExtraZoom) * (1 + mobAstroLift * 0.14);
-          if (Math.abs(totalScale - 1.035) > 0.0005 || Math.abs(vidShakeX) > 0.05 || Math.abs(vidShakeY) > 0.05) {
+          const baseVidScale = vw <= 768 ? 1.0 : 1.035;
+          const totalScale = baseVidScale * (bhCurZoom + vidExtraZoom) * (1 + mobAstroLift * 0.14);
+          const restVidT = `translate3d(0px, 0px, 0px) scale(${baseVidScale})`;
+          if (Math.abs(totalScale - baseVidScale) > 0.0005 || Math.abs(vidShakeX) > 0.05 || Math.abs(vidShakeY) > 0.05) {
             cinemaVideo.style.transform = `translate3d(${vidShakeX.toFixed(1)}px, ${vidShakeY.toFixed(1)}px, 0) scale(${totalScale.toFixed(4)}) rotate(${vidRoll.toFixed(3)}deg)`;
-          } else if (cinemaVideo.style.transform !== 'translate3d(0px, 0px, 0px) scale(1.035)') {
-            cinemaVideo.style.transform = 'translate3d(0px, 0px, 0px) scale(1.035)';
+          } else if (cinemaVideo.style.transform !== restVidT) {
+            cinemaVideo.style.transform = restVidT;
           }
         }
       }
@@ -3232,95 +3405,105 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     } else if (vw <= 768) {
       videoCanvas.classList.remove('is-glitching');
       const dur = getActiveCinemaDur();
+      const rDur = getRevCinemaDur();
+      const horizonOpen = horizonFinale.classList.contains('is-open');
 
-      if (mobScrubState === 'forward' && !horizonFinale.classList.contains('is-open')) {
-        const rem = mobTargetTime - cinemaVirtualTime;
-        if (rem <= 0.045 || cinemaVirtualTime >= dur - 0.16) {
-          // Silky brake & arrival: hold crisp paused 1080p <video> frame right on screen (ZERO flash to WebP!)
-          try { cinemaVideo.pause(); cinemaVideo.playbackRate = 1.0; } catch (_) {}
-          mobAppliedRate = 1.0;
-          mobSmoothRate = 1.0;
-          mobScrubState = 'idle';
-          smoothProgress = videoTimeToP(cinemaVirtualTime);
-          targetProgress = smoothProgress;
-          virtualScrollY = pToCinemaFrac(smoothProgress) * getMaxScroll();
-          currentScrollY = virtualScrollY;
-          setNativeScroll(virtualScrollY, 380);
-          if (cinemaVirtualTime >= dur - 0.35 || smoothProgress >= 0.985) {
-            exitMobVideoHold();
-            jumpToProgress(1.0, true);
-          } else if (mobVideoScrubSynced) {
-            mobVideoHoldingFrame = true;
-            document.body.classList.remove('is-video-scrub-priming');
-            document.body.classList.add('is-video-scrub');
-          } else {
-            document.body.classList.remove('is-video-scrub-priming');
-            ensureFramesAroundP(smoothProgress);
+      if ((mobScrubState === 'forward' || mobScrubState === 'reverse') && !horizonOpen) {
+        const isRev = mobScrubState === 'reverse';
+        const vid = getMobVideoForDir(mobScrubState);
+
+        // Responsive braking:
+        // - Finger held STILL on glass (>55ms since last touchmove) -> hard brake (<80ms dead stop under thumb!)
+        // - Finger lifted after flick -> crisp exponential scroll-brake friction (stops in 0.25..0.50s, ZERO sluggish cruise!)
+        if (mobTouchMode === 'vertical') {
+          if ((now - mobTouchLastTs) > 55) {
+            mobScrollVel *= Math.exp(-dt * 22.0);
           }
         } else {
-          // Adaptive hardware VideoToolbox playbackRate: gentle swipe -> 1.0x, harder/repeated swipes -> up to 4.0x 60fps!
-          const desiredRate = Math.max(0.70, Math.min(4.0, 0.72 + rem * 0.34));
-          mobSmoothRate += (desiredRate - mobSmoothRate) * Math.min(1, dt * 8.5);
-          if (cinemaVideo && Math.abs(mobSmoothRate - mobAppliedRate) > 0.03) {
-            mobAppliedRate = mobSmoothRate;
-            try { cinemaVideo.playbackRate = mobAppliedRate; } catch (_) {}
+          const brakeK = Math.abs(mobScrollVel) > 3.5 ? 6.2 : 5.0;
+          mobScrollVel *= Math.exp(-dt * brakeK);
+        }
+
+        const absVel = Math.abs(mobScrollVel);
+        const hitBoundary = isRev ? (cinemaVirtualTime <= 0.05) : (cinemaVirtualTime >= dur - 0.16);
+
+        if (absVel <= 0.36 || hitBoundary) {
+          if (isRev && cinemaVirtualTime <= 0.05) cinemaVirtualTime = 0;
+          stopMobScrubClean(now);
+        } else {
+          const desiredRate = Math.max(0.50, Math.min(8.0, absVel));
+          if (vid && Math.abs(desiredRate - mobAppliedRate) > 0.04) {
+            mobAppliedRate = desiredRate;
+            try { vid.playbackRate = mobAppliedRate; } catch (_) {}
           }
 
-          if (mobVideoScrubSynced) {
-            const vidT = cinemaVideo.currentTime;
+          const expectedVidT = isRev
+            ? Math.max(0, Math.min(rDur - 0.08, rDur - cinemaVirtualTime))
+            : Math.max(0, Math.min(dur - 0.08, cinemaVirtualTime));
+
+          if (mobVideoSynced && vid) {
+            const vidT = vid.currentTime;
             const inGrace = now < mobResumeGraceUntil;
-            const jumped = !Number.isFinite(vidT) || cinemaVideo.seeking || (!inGrace && cinemaVideo.paused) || Math.abs(vidT - cinemaVirtualTime) > 1.8;
-            if (jumped && !cinemaVideo.ended) {
-              mobVideoScrubSynced = false;
+            const jumped = !Number.isFinite(vidT) || vid.seeking || (!inGrace && vid.paused) || Math.abs(vidT - expectedVidT) > 2.2;
+            if (jumped && !vid.ended) {
+              mobVideoSynced = false;
               mobVideoHoldingFrame = false;
-              mobScrubLockPrevT = -1;
-              document.body.classList.remove('is-video-scrub');
-            } else if (!inGrace && !cinemaVideo.ended && Math.abs(vidT - mobScrubLastVidT) < 0.004) {
-              mobScrubStallSec += dt;
-              if (mobScrubStallSec > 0.45) {
-                mobVideoScrubSynced = false;
+              mobLockPrevT = -1;
+              document.body.classList.remove(isRev ? 'is-video-scrub-rev' : 'is-video-scrub');
+            } else if (!inGrace && !vid.ended && Math.abs(vidT - mobLastVidT) < 0.004) {
+              mobStallSec += dt;
+              if (mobStallSec > 0.42) {
+                mobVideoSynced = false;
                 mobVideoHoldingFrame = false;
-                mobScrubLockPrevT = -1;
-                mobScrubStallSec = 0;
-                document.body.classList.remove('is-video-scrub');
+                mobLockPrevT = -1;
+                mobStallSec = 0;
+                document.body.classList.remove(isRev ? 'is-video-scrub-rev' : 'is-video-scrub');
               }
             } else {
-              cinemaVirtualTime = Math.min(mobTargetTime, vidT);
-              mobScrubLastVidT = vidT;
-              mobScrubStallSec = 0;
+              cinemaVirtualTime = isRev
+                ? Math.max(0, Math.min(dur, rDur - vidT))
+                : Math.max(0, Math.min(dur, vidT));
+              mobLastVidT = vidT;
+              mobStallSec = 0;
             }
           }
 
-          if (!mobVideoScrubSynced) {
-            cinemaVirtualTime = Math.min(mobTargetTime, cinemaVirtualTime + dt * mobSmoothRate);
-            if (cinemaVideo && cinemaVideo.readyState >= 1) {
-              if (cinemaVideo.paused && (now - mobScrubLastSeekTs) > 550) {
-                try { cinemaVideo.play().catch(() => {}); } catch (_) {}
+          if (!mobVideoSynced) {
+            cinemaVirtualTime = Math.max(0, Math.min(dur, cinemaVirtualTime + mobScrollVel * dt));
+            const nextExpectedT = isRev
+              ? Math.max(0, Math.min(rDur - 0.08, rDur - cinemaVirtualTime))
+              : Math.max(0, Math.min(dur - 0.08, cinemaVirtualTime));
+            if (vid && vid.src && vid.readyState >= 1) {
+              if (vid.paused && (now - mobLastSeekTs) > 420) {
+                try { vid.play().catch(() => {}); } catch (_) {}
               }
-              if (!cinemaVideo.seeking) {
-                const vidT = cinemaVideo.currentTime;
-                const signedErr = vidT - cinemaVirtualTime;
-                const resetToZero = vidT < 1.2 && cinemaVirtualTime > 3.2;
+              if (!vid.seeking) {
+                const vidT = vid.currentTime;
+                const signedErr = vidT - nextExpectedT;
+                const resetToZero = vidT < 1.0 && nextExpectedT > 3.0;
                 if (resetToZero || signedErr < -1.15 || signedErr > 2.2) {
-                  mobScrubLockPrevT = -1;
-                  if ((now - mobScrubLastSeekTs) > 800 && mobScrubReseekAttempts < 6) {
-                    const rtt = mobScrubSeekIssuedTs > 0 ? Math.max(0.2, Math.min(2.0, (now - mobScrubSeekIssuedTs) * 0.001)) : 0.35;
-                    mobScrubLastSeekTs = now;
-                    mobScrubSeekIssuedTs = now;
-                    mobScrubReseekAttempts++;
-                    try { cinemaVideo.currentTime = Math.max(0, Math.min(dur - 0.18, cinemaVirtualTime + rtt * mobSmoothRate * 0.65)); } catch (_) {}
+                  mobLockPrevT = -1;
+                  if ((now - mobLastSeekTs) > 620 && mobReseekAttempts < 6) {
+                    const rtt = mobSeekIssuedTs > 0 ? Math.max(0.15, Math.min(1.6, (now - mobSeekIssuedTs) * 0.001)) : 0.25;
+                    mobLastSeekTs = now;
+                    mobSeekIssuedTs = now;
+                    mobReseekAttempts++;
+                    const maxT = (isRev ? rDur : dur) - 0.14;
+                    try { vid.currentTime = Math.max(0, Math.min(maxT, nextExpectedT + rtt * desiredRate * 0.55)); } catch (_) {}
                   }
-                } else if (Math.abs(signedErr) <= 1.05 && cinemaVideo.readyState >= 3 && !cinemaVideo.paused) {
-                  if (mobScrubLockPrevT >= 0 && vidT > mobScrubLockPrevT + 0.01 && (vidT - mobScrubLockPrevT) < 1.2) {
-                    mobVideoScrubSynced = true;
+                } else if (Math.abs(signedErr) <= 1.15 && vid.readyState >= 3 && !vid.paused) {
+                  if (mobLockPrevT >= 0 && vidT > mobLockPrevT + 0.008 && (vidT - mobLockPrevT) < 1.8) {
+                    mobVideoSynced = true;
                     mobVideoHoldingFrame = true;
-                    cinemaVirtualTime = Math.min(mobTargetTime, vidT);
-                    mobScrubLastVidT = vidT;
-                    mobScrubStallSec = 0;
-                    mobScrubReseekAttempts = 0;
-                    document.body.classList.add('is-video-scrub');
+                    cinemaVirtualTime = isRev
+                      ? Math.max(0, Math.min(dur, rDur - vidT))
+                      : Math.max(0, Math.min(dur, vidT));
+                    mobLastVidT = vidT;
+                    mobStallSec = 0;
+                    mobReseekAttempts = 0;
+                    document.body.classList.add(isRev ? 'is-video-scrub-rev' : 'is-video-scrub');
                   } else {
-                    mobScrubLockPrevT = vidT;
+                    mobLockPrevT = vidT;
                   }
                 }
               }
@@ -3331,28 +3514,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
           targetProgress = smoothProgress;
           virtualScrollY = pToCinemaFrac(smoothProgress) * getMaxScroll();
           currentScrollY = virtualScrollY;
-        }
-      } else if (mobScrubState === 'reverse' && !horizonFinale.classList.contains('is-open')) {
-        const diff = mobTargetTime - cinemaVirtualTime;
-        if (diff >= -0.04) {
-          cinemaVirtualTime = Math.max(0, mobTargetTime);
-          mobScrubState = 'idle';
-          smoothProgress = videoTimeToP(cinemaVirtualTime);
-          targetProgress = smoothProgress;
-          virtualScrollY = pToCinemaFrac(smoothProgress) * getMaxScroll();
-          currentScrollY = virtualScrollY;
-          setNativeScroll(virtualScrollY, 380);
-          ensureFramesAroundP(smoothProgress);
-          scheduleHiddenVideoPreSeek(smoothProgress);
-        } else {
-          // Controlled heavy reverse speed (capped <= 7.5s/sec -> smooth readable rewind, NEVER flies back 50%!)
-          const step = Math.max(-7.5 * dt, Math.min(-0.6 * dt, diff * Math.min(1, dt * 6.5)));
-          cinemaVirtualTime = Math.max(0, cinemaVirtualTime + step);
-          smoothProgress = videoTimeToP(cinemaVirtualTime);
-          targetProgress = smoothProgress;
-          virtualScrollY = pToCinemaFrac(smoothProgress) * getMaxScroll();
-          currentScrollY = virtualScrollY;
-          if (Math.abs(diff) < 1.8) ensureFramesAroundP(smoothProgress);
+          if (!mobVideoSynced) ensureFramesAroundP(smoothProgress);
         }
       } else if (!mobVideoHoldingFrame) {
         if (now >= programmaticScrollUntil) {
@@ -3363,39 +3525,76 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
         const mobSpeed = gapP / Math.max(0.008, dt);
         smoothProgress += (targetProgress - smoothProgress) * Math.min(1, dt * (gapP > 0.025 ? 16 : 11));
         cinemaVirtualTime = pToVideoTime(smoothProgress);
-        mobTargetTime = cinemaVirtualTime;
         if (gapP < 0.00025) {
-          if (prevMobP !== targetProgress) scheduleHiddenVideoPreSeek(targetProgress);
+          if (prevMobP !== targetProgress) scheduleHiddenVideoPreSeek(targetProgress, null);
           smoothProgress = targetProgress;
         }
-        if (mobSpeed < 0.08 && gapP < 0.014) {
+        if (mobSpeed < 0.08 && gapP < 0.014 && !mobIdleVideoEl) {
           ensureFramesAroundP(smoothProgress);
         }
       }
 
-      // Keep mobile Astronaut framing applied cleanly on hardware <video> during BOTH forward velocity glide & paused hold!
-      if ((mobVideoScrubSynced || mobVideoHoldingFrame) && cinemaVideo) {
-        const mobAstroLift = getMobAstronautLift(smoothProgress);
-        const liftY = -vh * 0.088 * mobAstroLift;
-        const liftScale = 1.035 * (1 + mobAstroLift * 0.14);
-        const nextVidT = (mobAstroLift > 0.005)
-          ? `translate3d(0px, ${liftY.toFixed(1)}px, 0) scale(${liftScale.toFixed(4)})`
-          : 'translate3d(0px, 0px, 0px) scale(1.035)';
-        if (cinemaVideo.style.transform !== nextVidT) {
-          cinemaVideo.style.transform = nextVidT;
+      // Keep 1.000x exact mobile Astronaut framing synced on BOTH forward & reverse hardware <video> layers!
+      if (mobVideoSynced || mobVideoHoldingFrame) {
+        const activeVid = getMobVideoForDir(mobActiveVideoDir);
+        if (activeVid) {
+          const mobAstroLift = getMobAstronautLift(smoothProgress);
+          const liftY = -vh * 0.088 * mobAstroLift;
+          const liftScale = 1.0 * (1 + mobAstroLift * 0.14);
+          const nextVidT = (mobAstroLift > 0.005)
+            ? `translate3d(0px, ${liftY.toFixed(1)}px, 0) scale(${liftScale.toFixed(4)})`
+            : 'translate3d(0px, 0px, 0px) scale(1)';
+          if (activeVid.style.transform !== nextVidT) {
+            activeVid.style.transform = nextVidT;
+          }
         }
       }
     }
 
-    // Fast-scroll GPU fast-path: skips heavy WebGL cinemagraph & ambient dust while actively scrubbing -> silky 60fps scroll!
+    // Fast-scroll GPU fast-path: skips heavy WebGL cinemagraph & backdrop-filter while actively scrubbing -> silky 60fps scroll!
+    const mobInSettleHold = vw <= 768 && mobScrubState === 'idle' && mobVideoHoldingFrame && !mobIdleHandoffDone && (now - mobIdleSinceTs) < 110;
     const nextScrolling =
       !cinemaMode &&
       !horizonFinale.classList.contains('is-open') &&
-      (mobScrubState !== 'idle' || (now - lastScrollActivityTs) < 210 || (now - lastWheelTs) < 230 || Math.abs(targetProgress - smoothProgress) > 0.0028);
+      (vw <= 768
+        ? (mobScrubState !== 'idle' || mobInSettleHold || Math.abs(targetProgress - smoothProgress) > 0.0028)
+        : ((now - lastScrollActivityTs) < 210 || (now - lastWheelTs) < 230 || Math.abs(targetProgress - smoothProgress) > 0.0028));
     if (nextScrolling !== isUserScrolling) {
       isUserScrolling = nextScrolling;
       document.body.classList.toggle('is-scrolling', isUserScrolling);
       if (!isUserScrolling) resumeWebpPreloader();
+    }
+
+    // Seamless Living Idle Handoff on Mobile: 110ms after stopping, upload EXACT paused <video> frame ONCE
+    // into WebGL livingRenderer so Sun boils, Black Hole swirls & Hero breathes with 0 network bytes & 0.00px jump!
+    if (
+      vw <= 768 &&
+      !cinemaMode &&
+      mobScrubState === 'idle' &&
+      mobVideoHoldingFrame &&
+      !mobIdleHandoffDone &&
+      !bhShotActive &&
+      !horizonFinale.classList.contains('is-open') &&
+      (now - mobIdleSinceTs) >= 110
+    ) {
+      if (livingRenderer && livingRenderer.isActive(smoothProgress)) {
+        const pausedVid = getMobVideoForDir(mobActiveVideoDir);
+        if (pausedVid && pausedVid.readyState >= 2 && pausedVid.videoWidth > 0 && !pausedVid.seeking) {
+          mobIdleVideoEl = pausedVid;
+          mobIdleVideoKey = `${mobActiveVideoDir}_${pausedVid.currentTime.toFixed(3)}`;
+          lastRenderKey = '';
+          drawFrameForProgress(Math.max(0, Math.min(0.999, smoothProgress)), bhCurZoom, nowSec);
+          if (lastRenderKey !== '') {
+            mobIdleHandoffDone = true;
+            mobVideoHoldingFrame = false;
+            mobVideoSynced = false;
+            clearMobVideoBodyClasses();
+          }
+        }
+      } else {
+        // Stopped in a brief non-living transition gap -> keep crisp paused 720p <video> on screen (0 WebP download!)
+        mobIdleHandoffDone = true;
+      }
     }
 
     if (window.__cinemaPerf) {
@@ -3403,15 +3602,18 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       window.__cinemaPerf.cinemaVideoSynced = cinemaVideoSynced;
       window.__cinemaPerf.cinemaVirtualTime = Number(cinemaVirtualTime.toFixed(2));
       window.__cinemaPerf.videoCurrentTime = cinemaVideo ? Number((cinemaVideo.currentTime || 0).toFixed(2)) : 0;
+      window.__cinemaPerf.revVideoCurrentTime = cinemaVideoRev ? Number((cinemaVideoRev.currentTime || 0).toFixed(2)) : 0;
       window.__cinemaPerf.smoothProgress = Number(smoothProgress.toFixed(4));
       window.__cinemaPerf.desyncRecoveries = cinemaDesyncRecoveries;
       window.__cinemaPerf.liveNonAnchorFrames = liveNonAnchorCount;
       window.__cinemaPerf.horizonReady = Boolean(horizonEngine);
       window.__cinemaPerf.mobScrubState = mobScrubState;
-      window.__cinemaPerf.mobVideoScrubSynced = mobVideoScrubSynced;
+      window.__cinemaPerf.mobActiveVideoDir = mobActiveVideoDir;
+      window.__cinemaPerf.mobVideoSynced = mobVideoSynced;
       window.__cinemaPerf.mobVideoHoldingFrame = mobVideoHoldingFrame;
-      window.__cinemaPerf.mobSmoothRate = Number(mobSmoothRate.toFixed(2));
-      window.__cinemaPerf.mobTargetTime = Number(mobTargetTime.toFixed(2));
+      window.__cinemaPerf.mobScrollVel = Number(mobScrollVel.toFixed(2));
+      window.__cinemaPerf.mobAppliedRate = Number(mobAppliedRate.toFixed(2));
+      window.__cinemaPerf.mobLivingIdleActive = Boolean(livingRenderer && !isUserScrolling && !mobVideoHoldingFrame && livingRenderer.isActive(smoothProgress));
     }
 
     if (!cinemaMode) {
@@ -3440,8 +3642,8 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       bhTremorCur += (bhTremorTarget - bhTremorCur) * Math.min(1, dt * 6.5);
       bhEdgeBreakCur += (bhEdgeBreakTarget - bhEdgeBreakCur) * Math.min(1, dt * 7.5);
 
-      // Skip 2D canvas redraws completely on mobile whenever crisp hardware 1080p <video> owns the screen!
-      const mobVideoOwnsScreen = vw <= 768 && (mobVideoScrubSynced || mobVideoHoldingFrame) && !bhShotActive;
+      // Skip 2D/WebGL canvas redraws completely on mobile whenever hardware <video> owns the screen!
+      const mobVideoOwnsScreen = vw <= 768 && (mobVideoSynced || mobVideoHoldingFrame) && !bhShotActive;
       if (!mobVideoOwnsScreen) {
         if (bhShotActive) {
           if (bhFxElapsed >= bhFxDur && bhShotP < bhShotEnd) {
@@ -3460,7 +3662,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
 
     if (livingFX && livingFX.renderFX) livingFX.renderFX(dt, nowSec);
     const horizonOpenNow = horizonFinale.classList.contains('is-open');
-    spaceSound.updateMix(smoothProgress, horizonOpenNow, hzIndex, cinemaMode || mobScrubState === 'forward', bhStage);
+    spaceSound.updateMix(smoothProgress, horizonOpenNow, hzIndex, cinemaMode || mobScrubState !== 'idle', bhStage);
 
     // Floating translucent Start pill: appears ONLY when standing still on any stage (hides on scroll/cinema/3D Horizon!)
     if (prevPillProgress >= 0 && Math.abs(smoothProgress - prevPillProgress) > 0.00018) {

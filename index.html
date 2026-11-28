@@ -10,12 +10,22 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600;1,700&family=Days+One&family=JetBrains+Mono:wght@400;600;700&family=Jura:wght@400;500;600;700&family=Tektur:wght@500;600;700;800;900&display=swap" rel="stylesheet" />
   <link rel="preload" as="image" href="frames/f_0001.webp?v=69" />
-  <link rel="stylesheet" href="styles.css?v=104b" />
+  <link rel="stylesheet" href="styles.css?v=105" />
 </head>
 <body data-theme="moss">
   <div class="stage" id="stage">
-    <!-- Native Full-HD 1080p 60fps Optical-Flow Extended-Dwell Cinema Mode Video (Muted — 4-Layer Studio Audio runs via sound-engine.js) -->
-    <video id="cinemaVideo" class="cinema-video" src="media/journey_cinema_24fps.mp4?v=89" playsinline webkit-playsinline muted preload="auto"></video>
+    <!-- Native Cinema Video (Desktop: 1080p 60fps; Mobile <=768px: 720p 30fps 0-B-frame Forward + Reverse hardware scrub pair!) -->
+    <video id="cinemaVideo" class="cinema-video" playsinline webkit-playsinline muted preload="auto"></video>
+    <video id="cinemaVideoRev" class="cinema-video cinema-video-rev" playsinline webkit-playsinline muted preload="none"></video>
+    <script>
+      (function () {
+        var isMob = window.innerWidth <= 768;
+        var vF = document.getElementById('cinemaVideo');
+        var vR = document.getElementById('cinemaVideoRev');
+        if (vF) vF.src = isMob ? 'media/journey_mob_fwd.mp4?v=105' : 'media/journey_cinema_24fps.mp4?v=89';
+        if (vR && isMob) { vR.preload = 'metadata'; vR.src = 'media/journey_mob_rev.mp4?v=105'; }
+      })();
+    </script>
 
     <!-- Sharpened HD Frame-Scrubbing + Living WebGL Cinemagraph Canvas -->
     <canvas id="videoCanvas" class="scene-canvas"></canvas>
@@ -909,6 +919,6 @@
   <!-- Scroll Runway Driving the Heavy-Inertia 923-Frame HD Journey -->
   <main id="scrollSpace" class="scroll-runway" aria-hidden="true"></main>
 
-  <script type="module" src="app.js?v=104b"></script>
+  <script type="module" src="app.js?v=105"></script>
 </body>
 </html>
