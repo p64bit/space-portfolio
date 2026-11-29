@@ -148,6 +148,17 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
         try { cinemaVideoRev.currentTime = Math.max(0, Math.min(rDur - 0.14, rDur - pToVideoTime(smoothProgress))); } catch (_) {}
       }
     }, { once: true });
+    // After fwd video grabs initial Hero buffer (2.2s), pre-seek rev video to ~18s from start (the exact chunk needed for early reverse scrolls!) and upgrade to preload='auto'
+    setTimeout(() => {
+      if (cinemaVideoRev && cinemaVideoRev.preload !== 'auto') {
+        if (cinemaVideoRev.paused && mobScrubState === 'idle' && cinemaVideoRev.readyState >= 1) {
+          const rDur = getRevCinemaDur();
+          const warmFwdT = Math.max(18, pToVideoTime(smoothProgress) + 8);
+          try { cinemaVideoRev.currentTime = Math.max(0, Math.min(rDur - 0.14, rDur - warmFwdT)); } catch (_) {}
+        }
+        cinemaVideoRev.preload = 'auto';
+      }
+    }, 2200);
   }
   const spaceSound = createSpaceSoundEngine();
   const fxCanvas = document.getElementById('fxCanvas');
@@ -583,15 +594,49 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     return { dw, dh, dx, dy };
   }
 
-  function findNearestLoaded(idx) {
-    if (isFrameReady(frames[idx])) return frames[idx];
-    for (let d = 1; d < 140; d++) {
+  function findNearestLoadedIdx(idx) {
+    if (isFrameReady(frames[idx])) return idx;
+    for (let d = 1; d < TOTAL_FRAMES; d++) {
       const a = idx - d, b = idx + d;
-      if (a >= 0 && isFrameReady(frames[a])) return frames[a];
-      if (b < TOTAL_FRAMES && isFrameReady(frames[b])) return frames[b];
+      if (a >= 0 && isFrameReady(frames[a])) return a;
+      if (b < TOTAL_FRAMES && isFrameReady(frames[b])) return b;
     }
-    return null;
+    return -1;
   }
+
+  function findNearestLoaded(idx) {
+    const fi = findNearestLoadedIdx(idx);
+    return fi >= 0 ? frames[fi] : null;
+  }
+
+  function isVideoTimeBuffered(v, t) {
+    if (!v || !v.buffered || v.buffered.length === 0) return false;
+    for (let i = 0; i < v.buffered.length; i++) {
+      if (v.buffered.start(i) <= t + 0.18 && v.buffered.end(i) >= t - 0.18) return true;
+    }
+    return false;
+  }
+
+  let lastCanvasP = -1;
+
+  function drawVideoElToCanvas(v, p) {
+    if (!v || v.readyState < 2 || !v.videoWidth || !v.videoHeight) return false;
+    const cw = videoCanvas.width, ch = videoCanvas.height;
+    if (cw < 2 || ch < 2) return false;
+    const m = getCoverMetrics(v.videoWidth, v.videoHeight, cw, ch, bhCurZoom, p);
+    ctx.globalAlpha = 1;
+    ctx.drawImage(v, m.dx, m.dy, m.dw, m.dh);
+    lastBlitImg = null;
+    lastBlitWasSingle = false;
+    lastCanvasP = p;
+    lastRenderKey = `vidbridge_${(v.currentTime || 0).toFixed(3)}`;
+    return true;
+  }
+
+  let revBridgeActive = false;
+  let revBridgeLastSeekTs = 0;
+  let revBridgeDrewThisFrame = false;
+  let coldFallbackReqTs = 0;
 
   function findBracketingLoaded(fPos) {
     const iFloor = Math.max(0, Math.min(TOTAL_FRAMES - 1, Math.floor(fPos)));
@@ -656,8 +701,14 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     const i0 = Math.floor(fPos);
     const i1 = Math.min(maxFramesReady - 1, i0 + 1);
     const frac = fPos - i0;
-    const img0 = findNearestLoaded(i0);
-    if (!img0) return false;
+    const foundIdx0 = findNearestLoadedIdx(i0);
+    if (foundIdx0 < 0) return false;
+    const foundP0 = foundIdx0 / Math.max(1, TOTAL_FRAMES - 1);
+    // NEVER overwrite a fresher canvas snapshot (e.g. from video bridge) with a stale distant WebP (like 00:00 Hero)!
+    if (targetCtx === ctx && !bhShotActive && lastCanvasP >= 0 && Math.abs(foundP0 - p) > Math.abs(lastCanvasP - p) + 0.045) {
+      return true;
+    }
+    const img0 = frames[foundIdx0];
 
     const singleFast = isUserScrolling || (vw <= 768 && Math.abs(targetProgress - smoothProgress) > 0.004);
     const zoomQ = Math.round(zoom * 1000);
@@ -685,6 +736,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       lastBlitZoomQ = zoomQ;
       lastBlitLiftQ = liftQ;
       lastBlitWasSingle = singleFast;
+      lastCanvasP = foundP0;
     }
     return true;
   }
@@ -763,8 +815,10 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       const i0 = Math.floor(fPos);
       const i1 = Math.min(maxFramesReady - 1, i0 + 1);
       const frac = fPos - i0;
-      const img0 = findNearestLoaded(i0);
-      if (img0) {
+      const fi0 = findNearestLoadedIdx(i0);
+      const foundP0 = fi0 >= 0 ? fi0 / Math.max(1, TOTAL_FRAMES - 1) : -1;
+      if (fi0 >= 0 && Math.abs(foundP0 - p) <= 0.06) {
+        const img0 = frames[fi0];
         const img1 = (frac > 0.008 && i1 !== i0) ? findNearestLoaded(i1) : img0;
         const smoothA = frac * frac * (3 - 2 * frac);
         ok = livingRenderer.render(img0, img1, smoothA, cw, ch, effZoom, nowSec, p, liftYFrac, null);
@@ -1337,6 +1391,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     glitchCanvas.height = videoCanvas.height;
     refreshMaxScroll();
     lastBlitImg = null;
+    lastCanvasP = -1;
     if (fxCanvas) {
       const fxDpr = vw <= 768 ? 1.0 : Math.min(dpr, 1.25);
       fxCanvas.width = Math.round(vw * fxDpr);
@@ -1612,6 +1667,8 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     isHyperWarp = false;
     mobVideoHoldingFrame = false;
     mobVideoSynced = false;
+    revBridgeActive = false;
+    revBridgeDrewThisFrame = false;
     mobActiveVideoDir = null;
     mobLockPrevT = -1;
     mobStallSec = 0;
@@ -1668,6 +1725,13 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     setLivingCanvasVisible(false);
 
     if (switchingDir) {
+      // Snapshot the currently visible video frame onto #videoCanvas BEFORE hiding it (ONLY if it matches current time!) so we NEVER flash a stale old static frame!
+      if (otherVid && otherVid.readyState >= 2 && otherVid.videoWidth > 0 && !otherVid.seeking) {
+        const otherVirtualT = isRev ? otherVid.currentTime : (getRevCinemaDur() - otherVid.currentTime);
+        if (Math.abs(otherVirtualT - cinemaVirtualTime) < 2.5) {
+          drawVideoElToCanvas(otherVid, smoothProgress);
+        }
+      }
       // Switching direction (or waking from living idle): cleanly pause opposite video & reset lock-in state
       if (otherVid && !otherVid.paused) {
         try { otherVid.pause(); otherVid.playbackRate = 1.0; } catch (_) {}
@@ -1678,6 +1742,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       );
       mobActiveVideoDir = dir;
       mobVideoSynced = false;
+      revBridgeActive = false;
       mobLockPrevT = -1;
       mobReseekAttempts = 0;
       mobStallSec = 0;
@@ -1729,6 +1794,9 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
     desktopBurstPx = 0;
     desktopWheelStreak = 0;
     const prevDir = mobActiveVideoDir;
+    const wasRevBridge = revBridgeActive;
+    revBridgeActive = false;
+    revBridgeDrewThisFrame = false;
     const vid = getMobVideoForDir(prevDir);
     if (vid) {
       try { vid.pause(); vid.playbackRate = 1.0; } catch (_) {}
@@ -1763,6 +1831,20 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       document.body.classList.add(prevDir === 'reverse' ? 'is-video-scrub-rev' : 'is-video-scrub');
       // Pre-seek ONLY the opposite hidden video so next swipe in EITHER direction starts in <30ms!
       scheduleHiddenVideoPreSeek(smoothProgress, prevDir);
+    } else if (wasRevBridge && cinemaVideo && (cinemaVideo.readyState >= 2 || cinemaVideo.seeking) && isVideoTimeBuffered(cinemaVideo, cinemaVirtualTime)) {
+      // Stopped mid-cold-reverse while cinemaVideoRev was still buffering -> keep exact buffered cinemaVideo frame crisp & hand off to Living Idle in 110ms!
+      try {
+        cinemaVideo.pause();
+        cinemaVideo.playbackRate = 1.0;
+        if (Math.abs(cinemaVideo.currentTime - cinemaVirtualTime) > 0.06) {
+          cinemaVideo.currentTime = Math.max(0, Math.min(dur - 0.08, cinemaVirtualTime));
+        }
+      } catch (_) {}
+      mobActiveVideoDir = 'forward';
+      mobVideoHoldingFrame = true;
+      document.body.classList.remove('is-video-scrub-priming', 'is-video-scrub-rev', 'is-video-scrub-rev-priming');
+      document.body.classList.add('is-video-scrub');
+      scheduleHiddenVideoPreSeek(smoothProgress, 'forward');
     } else {
       exitMobVideoHold();
       ensureFramesAroundP(smoothProgress);
@@ -2264,6 +2346,9 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
         try { cinemaVideo.load(); } catch (_) {}
       }
     } else {
+      if (!forFinale && cinemaVideo && cinemaVideo.readyState >= 2 && !cinemaVideo.seeking && Math.abs(cinemaVideo.currentTime - cinemaVirtualTime) < 2.5) {
+        drawVideoElToCanvas(cinemaVideo, videoTimeToP(cinemaVirtualTime));
+      }
       cinemaVideoSynced = false;
       document.body.classList.remove('is-cinema-ready');
       try { cinemaVideo.pause(); cinemaVideo.playbackRate = 1.0; } catch (_) {}
@@ -4032,13 +4117,45 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
             }
           }
 
+          revBridgeDrewThisFrame = false;
           if (!mobVideoSynced) {
             cinemaVirtualTime = Math.max(0, Math.min(dur, cinemaVirtualTime + mobScrollVel * dt));
             const nextExpectedT = isRev
               ? Math.max(0, Math.min(rDur - 0.08, rDur - cinemaVirtualTime))
               : Math.max(0, Math.min(dur - 0.08, cinemaVirtualTime));
+
+            // INSTANT COLD-REVERSE BRIDGE (v116): while cinemaVideoRev Range-buffers over GitHub Pages CDN,
+            // scrub the ALREADY-BUFFERED forward cinemaVideo in RAM (~24fps, 0 network bytes!) so the picture moves on ms 1!
+            if (isRev && cinemaVideo && (cinemaVideo.readyState >= 2 || (revBridgeActive && cinemaVideo.seeking)) && isVideoTimeBuffered(cinemaVideo, cinemaVirtualTime)) {
+              revBridgeActive = true;
+              if (!cinemaVideo.seeking) {
+                // Draw the freshly decoded RAM frame FIRST (guaranteed ready!), THEN issue the next ~24fps step!
+                if (Math.abs(cinemaVideo.currentTime - cinemaVirtualTime) < 2.2) {
+                  revBridgeDrewThisFrame = drawVideoElToCanvas(cinemaVideo, videoTimeToP(cinemaVirtualTime));
+                }
+                if ((now - revBridgeLastSeekTs) >= 40 && Math.abs(cinemaVideo.currentTime - cinemaVirtualTime) > 0.03) {
+                  revBridgeLastSeekTs = now;
+                  try { cinemaVideo.currentTime = Math.max(0, Math.min(dur - 0.08, cinemaVirtualTime)); } catch (_) {}
+                }
+              } else {
+                // Keep last freshly drawn bridge frame while 1-frame RAM seek completes (~8ms) — never overwrite with stale WebP!
+                revBridgeDrewThisFrame = true;
+              }
+            } else {
+              revBridgeActive = false;
+              // If neither video has this spot buffered yet (cold menu jump + reverse), trickle-fetch 2 tiny 40KB WebPs at exact spot!
+              if ((now - coldFallbackReqTs) >= 130) {
+                coldFallbackReqTs = now;
+                const pNow = videoTimeToP(cinemaVirtualTime);
+                const curIdx = Math.max(0, Math.min(TOTAL_FRAMES - 1, Math.round(pNow * (TOTAL_FRAMES - 1))));
+                const ancIdx = Math.max(0, Math.min(TOTAL_FRAMES - 1, Math.round(curIdx / 28) * 28));
+                requestFrameIdx(curIdx, true);
+                requestFrameIdx(ancIdx, true);
+              }
+            }
+
             if (vid && vid.src && vid.readyState >= 1) {
-              if (vid.paused && (now - mobLastSeekTs) > 650) {
+              if (vid.paused && (mobReseekAttempts === 0 || (now - mobLastSeekTs) > 500)) {
                 try { vid.play().catch(() => {}); } catch (_) {}
               }
               if (!vid.seeking) {
@@ -4046,9 +4163,10 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
                 const signedErr = vidT - nextExpectedT;
                 const resetToZero = vidT < 1.0 && nextExpectedT > 3.0;
                 const lockTol = 1.35 + desiredRate * 0.18;
+                const seekCooldown = mobReseekAttempts === 0 ? 0 : 800;
                 if (resetToZero || signedErr < -lockTol || signedErr > lockTol + 1.2) {
                   mobLockPrevT = -1;
-                  if ((now - mobLastSeekTs) > 800 && mobReseekAttempts < 3) {
+                  if ((now - mobLastSeekTs) > seekCooldown && mobReseekAttempts < 4) {
                     const rtt = mobSeekIssuedTs > 0 ? Math.max(0.15, Math.min(1.4, (now - mobSeekIssuedTs) * 0.001)) : 0.25;
                     mobLastSeekTs = now;
                     mobSeekIssuedTs = now;
@@ -4060,6 +4178,8 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
                   const maxStep = Math.max(1.8, desiredRate * 0.35);
                   if (mobLockPrevT >= 0 && vidT > mobLockPrevT + 0.008 && (vidT - mobLockPrevT) < maxStep) {
                     mobVideoSynced = true;
+                    revBridgeActive = false;
+                    revBridgeDrewThisFrame = false;
                     mobVideoHoldingFrame = true;
                     cinemaVirtualTime = isRev
                       ? Math.max(0, Math.min(dur, rDur - vidT))
@@ -4074,6 +4194,8 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
                 }
               }
             }
+          } else {
+            revBridgeActive = false;
           }
 
           smoothProgress = videoTimeToP(cinemaVirtualTime);
@@ -4176,6 +4298,7 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       window.__cinemaPerf.mobScrubState = mobScrubState;
       window.__cinemaPerf.mobActiveVideoDir = mobActiveVideoDir;
       window.__cinemaPerf.mobVideoSynced = mobVideoSynced;
+      window.__cinemaPerf.revBridgeActive = revBridgeActive;
       window.__cinemaPerf.mobVideoHoldingFrame = mobVideoHoldingFrame;
       window.__cinemaPerf.mobScrollVel = Number(mobScrollVel.toFixed(2));
       window.__cinemaPerf.mobAppliedRate = Number(mobAppliedRate.toFixed(2));
@@ -4213,8 +4336,9 @@ import { createSpaceSoundEngine } from './sound-engine.js?v=99';
       bhTremorCur += (bhTremorTarget - bhTremorCur) * Math.min(1, dt * 6.5);
       bhEdgeBreakCur += (bhEdgeBreakTarget - bhEdgeBreakCur) * Math.min(1, dt * 7.5);
 
-      // Skip 2D/WebGL canvas redraws completely on BOTH Desktop & Mobile whenever hardware <video> owns the screen!
-      const vidOwnsScreen = (mobVideoSynced || mobVideoHoldingFrame) && !bhShotActive;
+      // Skip 2D/WebGL canvas redraws completely whenever hardware <video> OR instant buffered reverse-bridge owns the screen!
+      const vidOwnsScreen = (mobVideoSynced || mobVideoHoldingFrame || revBridgeDrewThisFrame) && !bhShotActive;
+      revBridgeDrewThisFrame = false;
       if (!vidOwnsScreen) {
         if (bhShotActive) {
           if (bhFxElapsed >= bhFxDur && bhShotP < bhShotEnd) {
